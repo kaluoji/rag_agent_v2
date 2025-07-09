@@ -1,11 +1,13 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from typing import Dict, Any
 import logging
 import uuid
 from datetime import datetime
-from app.models.schemas import QueryRequest, QueryResponse
-from app.services.agent_service import AgentService, get_agent_service
 from app.models.schemas import QueryRequest, QueryResponse, QueryWithDocumentsRequest
+from app.services.agent_service import AgentService, get_agent_service
+from app.auth.models import User, Permission
+from app.auth.security import get_current_active_user, require_permissions
+from app.services.audit_service import get_audit_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

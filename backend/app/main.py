@@ -60,13 +60,30 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
-# Configurar CORS
+# Importar middleware de seguridad
+from app.middleware.auth_middleware import AuthMiddleware, CORSSecurityMiddleware
+from app.core.security_middleware import (
+    SecurityHeadersMiddleware,
+    RateLimitMiddleware,
+    RequestValidationMiddleware,
+    AuditMiddleware
+)
+
+# Configurar middleware de seguridad (orden importa)
+app.add_middleware(AuditMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware)
+app.add_middleware(RequestValidationMiddleware)
+app.add_middleware(AuthMiddleware)
+app.add_middleware(CORSSecurityMiddleware, allowed_origins=settings.CORS_ORIGINS)
+
+# Configurar CORS básico (el CORSSecurityMiddleware maneja la validación)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],  # URL del frontend
+    allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Manejador global de excepciones
