@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 import jwt
 from jwt import PyJWTError
 import secrets
@@ -9,6 +9,7 @@ from passlib.context import CryptContext
 
 from app.core.config import settings
 from app.auth.models import TokenData, User
+from app.auth.token_blacklist_service import token_blacklist_service
 
 logger = logging.getLogger(__name__)
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -43,7 +44,8 @@ class JWTHandler:
         to_encode.update({
             "exp": expire,
             "iat": datetime.utcnow(),
-            "type": "access"
+            "type": "access",
+            "jti": secrets.token_urlsafe(32)  # Unique token ID for revocation
         })
         
         try:
@@ -189,30 +191,132 @@ class JWTHandler:
             "scope": " ".join(scopes)
         }
     
-    def revoke_token(self, token: str) -> bool:
+    def revoke_token(self, token: str, reason: str = "manual_revocation") -> bool:
         """
-        Revocar un token (implementación básica - en producción usar blacklist en Redis).
+        Revocar un token agregándolo a la blacklist en Redis.
         
         Args:
             token: Token a revocar
+            reason: Razón de la revocación
             
         Returns:
             True si se revocó exitosamente
         """
         try:
-            # En producción, agregar el token a una blacklist en Redis
+            # Decodificar y validar el token
+            payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+            jti = payload.get("jti")
+            exp = payload.get("exp")
+            
+            if not jti:
+                logger.warning("Token no contiene jti, no se puede revocar")
+                return False
+            
+            if not exp:
+                logger.warning("Token no contiene exp, no se puede revocar")
+                return False
+            
+            # Convertir timestamp a datetime
+            expires_at = datetime.fromtimestamp(exp)
+            
+            # Verificar si el token ya expiró
+            if expires_at < datetime.utcnow():
+                logger.info(f"Token {jti} ya expiró, no necesita revocación")
+                return True
+            
+            # Agregar token a blacklist usando el servicio
+            success = token_blacklist_service.blacklist_token(jti, expires_at, reason)
+            
+            if success:
+                logger.info(f"Token revocado exitosamente: {jti}, razón: {reason}")
+                return True
+            else:
+                logger.error(f"Error agregando token a blacklist: {jti}")
+                return False
+            
+        except PyJWTError as e:
+            logger.error(f"Error decodificando token para revocación: {e}")
+            return False
+        except Exception as e:
+            logger.error(f"Error inesperado revocando token: {e}")
+            return False
+    
+    def revoke_multiple_tokens(self, tokens: List[str], reason: str = "bulk_revocation") -> dict:
+        """
+        Revocar múltiples tokens en una operación batch.
+        
+        Args:
+            tokens: Lista de tokens a revocar
+            reason: Razón de la revocación
+            
+        Returns:
+            Diccionario con estadísticas de revocación
+        """
+        if not tokens:
+            return {"success": 0, "failed": 0, "errors": []}
+        
+        token_data_list = []
+        errors = []
+        
+        # Procesar cada token
+        for token in tokens:
+            try:
+                payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+                jti = payload.get("jti")
+                exp = payload.get("exp")
+                
+                if not jti or not exp:
+                    errors.append(f"Token inválido: falta jti o exp")
+                    continue
+                
+                expires_at = datetime.fromtimestamp(exp)
+                
+                # Solo agregar tokens que no hayan expirado
+                if expires_at >= datetime.utcnow():
+                    token_data_list.append((jti, expires_at, reason))
+                
+            except PyJWTError as e:
+                errors.append(f"Error decodificando token: {e}")
+            except Exception as e:
+                errors.append(f"Error procesando token: {e}")
+        
+        # Blacklist en batch
+        success_count = token_blacklist_service.blacklist_multiple_tokens(token_data_list)
+        failed_count = len(tokens) - success_count
+        
+        logger.info(f"Revocación batch: {success_count} exitosos, {failed_count} fallidos")
+        
+        return {
+            "success": success_count,
+            "failed": failed_count,
+            "errors": errors
+        }
+    
+    def is_token_revoked(self, token: str) -> bool:
+        """
+        Verificar si un token ha sido revocado.
+        
+        Args:
+            token: Token a verificar
+            
+        Returns:
+            True si el token está revocado
+        """
+        try:
             payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
             jti = payload.get("jti")
             
-            if jti:
-                # TODO: Implementar blacklist en Redis
-                # redis_client.set(f"blacklist:{jti}", "revoked", ex=token_lifetime)
-                logger.info(f"Token revocado: {jti}")
-                return True
+            if not jti:
+                # Si no tiene jti, no se puede verificar revocación
+                return False
             
-            return False
+            return token_blacklist_service.is_token_blacklisted(jti)
+            
+        except PyJWTError:
+            # Si el token no se puede decodificar, considerarlo revocado
+            return True
         except Exception as e:
-            logger.error(f"Error revocando token: {e}")
+            logger.error(f"Error verificando revocación de token: {e}")
             return False
     
     def verify_password(self, plain_password: str, hashed_password: str) -> bool:

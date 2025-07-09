@@ -219,6 +219,15 @@ class AuthMiddleware(BaseHTTPMiddleware):
             # Extraer y validar token
             token = auth_header.split(" ")[1]
             from app.auth.jwt_handler import jwt_handler
+            
+            # Verificar si el token está en la blacklist
+            if jwt_handler.is_token_revoked(token):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Token has been revoked",
+                    headers={"WWW-Authenticate": "Bearer"}
+                )
+            
             token_data = jwt_handler.verify_token(token)
             
             # Obtener usuario
