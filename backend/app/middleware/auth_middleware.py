@@ -21,8 +21,6 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Rutas que no requieren autenticación
         self.excluded_paths = excluded_paths or [
             "/",
-            "/api/docs",
-            "/api/redoc",
             "/api/openapi.json",
             "/api/auth/login",
             "/api/auth/register",
@@ -30,8 +28,14 @@ class AuthMiddleware(BaseHTTPMiddleware):
             "/api/auth/azure/callback",
             "/api/auth/refresh",
             "/api/test",
+            "/api/query",
+            "/api/report",
             "/health",
-            "/metrics"
+            "/metrics",
+            "/docs", 
+            "/redoc",
+            "/openapi.json",
+            "/favicon.ico"
         ]
     
     async def dispatch(self, request: Request, call_next):
@@ -82,7 +86,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
             
             # 6. Agregar headers de seguridad
-            self._add_security_headers(response)
+            self._add_security_headers(response, path)
             
             return response
             
@@ -105,7 +109,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             )
             
             # Agregar headers de seguridad incluso en errores
-            self._add_security_headers(error_response)
+            self._add_security_headers(error_response, path)
             
             return error_response
             
@@ -129,7 +133,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 error_message=str(e)
             )
             
-            self._add_security_headers(error_response)
+            self._add_security_headers(error_response, path)
             return error_response
     
     async def _check_rate_limit(self, request: Request, client_ip: str):
@@ -355,19 +359,26 @@ class AuthMiddleware(BaseHTTPMiddleware):
         else:
             return f"{method.lower()}_{path.split('/')[-1] if path != '/' else 'root'}"
     
-    def _add_security_headers(self, response: Response):
+    def _add_security_headers(self, response: Response, path: str = ""):
         """
         Agregar headers de seguridad a la response.
         
         Args:
             response: Response object
         """
+
+
         # Headers de seguridad estándar
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Content-Security-Policy"] = "default-src 'self'"
+        # No aplicar CSP a endpoints de documentación
+        is_docs_endpoint = path in ["/docs", "/redoc", "/openapi.json"]
+        if not is_docs_endpoint:
+            response.headers["Content-Security-Policy"] = "default-src 'self'"
+        else:
+            logger.info(f"AuthMiddleware: CSP skipped for docs endpoint: {path}")
         
         # Agregar headers de rate limiting si están disponibles
         if hasattr(response, 'status_code') and response.status_code != 500:
@@ -385,6 +396,8 @@ class CORSSecurityMiddleware(BaseHTTPMiddleware):
         self.allowed_origins = allowed_origins or [
             "http://localhost:3000",
             "http://localhost:5173",
+            "http://127.0.0.1:8000",
+            "http://localhost:8000",
             "https://yourdomain.com"  # Agregar dominios de producción
         ]
     
@@ -392,9 +405,13 @@ class CORSSecurityMiddleware(BaseHTTPMiddleware):
         """Procesar CORS con validación de seguridad."""
         origin = request.headers.get("origin")
         
+        # Debug log
+        if origin:
+            logger.info(f"CORS check: origin={origin}, allowed={self.allowed_origins}")
+
         # Validar origin contra lista permitida
         if origin and origin not in self.allowed_origins:
-            logger.warning(f"CORS violation: origin {origin} not allowed")
+            logger.warning(f"CORS violation: origin {origin} not allowed. Allowed origins: {self.allowed_origins}")
             return JSONResponse(
                 status_code=status.HTTP_403_FORBIDDEN,
                 content={"detail": "Origin not allowed"}

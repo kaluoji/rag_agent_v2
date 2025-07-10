@@ -23,12 +23,12 @@ class Settings(BaseSettings):
     embedding_model: str = Field(default="text-embedding-3-small", description="Embedding model")
     
     # External API Keys (REQUIRED)
-    openai_api_key: str = Field(description="OpenAI API key")
+    openai_api_key: str = Field(description="OpenAI API key", alias="OPENAI_API_KEY")
     
     # Database Configuration (REQUIRED)
-    supabase_url: str = Field(description="Supabase URL")
-    supabase_key: str = Field(description="Supabase anon key")
-    supabase_service_key: str = Field(description="Supabase service key")
+    supabase_url: str = Field(description="Supabase URL", alias="SUPABASE_URL")
+    supabase_key: str = Field(description="Supabase anon key", alias="SUPABASE_KEY")
+    supabase_service_key: str = Field(description="Supabase service key", alias="SUPABASE_SERVICE_KEY")
     
     # Application Configuration
     PROJECT_NAME: str = Field(default="RAG Agent API", description="Project name")
@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     
     # CORS Configuration
     CORS_ORIGINS: List[str] = Field(
-        default_factory=lambda: ["http://localhost:3000", "http://localhost:5173"],
+        default_factory=lambda: ["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:8000", "http://localhost:8000"],
         description="CORS allowed origins"
     )
     
@@ -151,6 +151,7 @@ class Settings(BaseSettings):
         env_file_encoding = "utf-8"
         case_sensitive = True
         validate_assignment = True
+        populate_by_name = True
     
     def __init__(self, **data):
         super().__init__(**data)
