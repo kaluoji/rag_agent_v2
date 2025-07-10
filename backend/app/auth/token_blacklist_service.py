@@ -20,6 +20,13 @@ class TokenBlacklistService:
     
     def _initialize_redis(self):
         """Inicializar la conexión a Redis."""
+        # Verificar si Redis está configurado
+        if not settings.REDIS_URL or settings.REDIS_URL == "":
+            logger.warning("TokenBlacklistService: Redis not configured, using in-memory fallback")
+            self.redis_client = None
+            self._memory_blacklist = {}  # Fallback en memoria
+            return
+            
         try:
             self.redis_client = redis.Redis(
                 host=settings.REDIS_URL.split("://")[1].split(":")[0] if "://" in settings.REDIS_URL else "localhost",
@@ -38,8 +45,9 @@ class TokenBlacklistService:
             logger.info("TokenBlacklistService: Redis connection established")
             
         except Exception as e:
-            logger.error(f"TokenBlacklistService: Failed to connect to Redis: {e}")
+            logger.warning(f"TokenBlacklistService: Failed to connect to Redis, using in-memory fallback: {e}")
             self.redis_client = None
+            self._memory_blacklist = {}  # Fallback en memoria
     
     def is_token_blacklisted(self, jti: str) -> bool:
         """
@@ -52,7 +60,9 @@ class TokenBlacklistService:
             True si el token está blacklisteado
         """
         if not self.redis_client:
-            logger.warning("TokenBlacklistService: Redis not available, assuming token is not blacklisted")
+            # Usar fallback en memoria
+            if hasattr(self, '_memory_blacklist'):
+                return jti in self._memory_blacklist
             return False
         
         try:
@@ -85,7 +95,16 @@ class TokenBlacklistService:
             True si se agregó exitosamente
         """
         if not self.redis_client:
-            logger.error("TokenBlacklistService: Redis not available, cannot blacklist token")
+            # Usar fallback en memoria
+            if hasattr(self, '_memory_blacklist'):
+                self._memory_blacklist[jti] = {
+                    "blacklisted_at": datetime.utcnow().isoformat(),
+                    "expires_at": expires_at.isoformat(),
+                    "reason": reason
+                }
+                logger.info(f"TokenBlacklistService: Token {jti} blacklisted in memory")
+                return True
+            logger.error("TokenBlacklistService: No Redis and no memory fallback available")
             return False
         
         try:

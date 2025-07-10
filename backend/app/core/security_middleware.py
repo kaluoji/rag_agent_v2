@@ -8,7 +8,7 @@ import json
 import logging
 from typing import Dict, Any, Optional, List
 from fastapi import Request, Response, HTTPException
-from fastapi.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 import redis
 from app.core.config import settings
@@ -25,15 +25,26 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
         
+        # Check if this is a documentation endpoint
+        is_docs_endpoint = request.url.path in ["/docs", "/redoc", "/openapi.json"]
+        
+        # Debug log
+        if is_docs_endpoint:
+            logger.info(f"SecurityHeadersMiddleware: Processing docs endpoint {request.url.path}")
+        
+        # Get CSP header
+        csp_header = self._get_csp_header_for_docs() if is_docs_endpoint else self._get_csp_header()
+        
+        # Debug log for CSP
+        if is_docs_endpoint:
+            logger.info(f"SecurityHeadersMiddleware: Applying CSP: {csp_header}")
+        
         # Security headers
         security_headers = {
             # XSS Protection
             "X-XSS-Protection": "1; mode=block",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
-            
-            # Content Security Policy
-            "Content-Security-Policy": self._get_csp_header(),
             
             # HSTS (only for HTTPS)
             "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -46,19 +57,27 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             
             # Remove server info
             "Server": "RAG-Agent-API",
-            
-            # Cache control for sensitive endpoints
-            "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-            "Pragma": "no-cache",
-            "Expires": "0"
         }
+        
+        # Only apply CSP to non-docs endpoints
+        if not is_docs_endpoint:
+            security_headers["Content-Security-Policy"] = csp_header
+        
+        # Don't apply strict cache control to docs endpoints
+        if not is_docs_endpoint:
+            security_headers.update({
+                "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+                "Pragma": "no-cache",
+                "Expires": "0"
+            })
         
         # Apply headers
         for header, value in security_headers.items():
             response.headers[header] = value
         
         # Remove potentially sensitive headers
-        response.headers.pop("x-powered-by", None)
+        if "x-powered-by" in response.headers:
+            del response.headers["x-powered-by"]
         
         return response
     
@@ -66,17 +85,32 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         """Generate Content Security Policy header"""
         if settings.is_production():
             return ("default-src 'self'; "
-                   "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                   "style-src 'self' 'unsafe-inline'; "
-                   "img-src 'self' data:; "
+                   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+                   "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                   "img-src 'self' data: https://fastapi.tiangolo.com; "
                    "font-src 'self'; "
                    "connect-src 'self'; "
                    "frame-ancestors 'none'")
         else:
-            # More permissive for development
+            # More permissive for development including FastAPI docs
             return ("default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+                   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+                   "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                   "img-src 'self' data: https://fastapi.tiangolo.com; "
                    "connect-src 'self' ws: wss:; "
                    "frame-ancestors 'none'")
+    
+    def _get_csp_header_for_docs(self) -> str:
+        """Generate permissive CSP for documentation endpoints"""
+        return ("default-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://fastapi.tiangolo.com; "
+               "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+               "script-src-elem 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+               "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+               "style-src-elem 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+               "img-src 'self' data: https://fastapi.tiangolo.com; "
+               "font-src 'self' https://cdn.jsdelivr.net; "
+               "connect-src 'self' https://cdn.jsdelivr.net; "
+               "frame-ancestors 'none'")
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Advanced rate limiting with Redis backend"""
@@ -89,6 +123,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         
     def _get_redis_client(self) -> Optional[redis.Redis]:
         """Initialize Redis client for rate limiting"""
+        if not settings.REDIS_URL or settings.REDIS_URL == "":
+            logger.info("Redis URL not configured, rate limiting will use in-memory fallback")
+            return None
+            
         try:
             client = redis.from_url(
                 settings.REDIS_URL,
@@ -129,9 +167,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         skip_paths = [
             "/health",
             "/metrics",
-            "/api/docs",
-            "/api/redoc",
-            "/api/openapi.json"
+            "/docs",
+            "/redoc",
+            "/openapi.json"
         ]
         return any(path.startswith(skip_path) for skip_path in skip_paths)
     

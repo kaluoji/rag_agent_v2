@@ -55,9 +55,9 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     description=settings.PROJECT_DESCRIPTION,
     version=settings.VERSION,
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
 )
 
 # Importar middleware de seguridad
@@ -162,9 +162,14 @@ def test_endpoint():
 # Fallback para servir el index.html de React para rutas no encontradas (SPA)
 @app.get("/{full_path:path}")
 async def serve_spa(full_path: str):
-    # Si es una ruta de API, devolver 404
-    if full_path.startswith("api/"):
-        return {"detail": "Not Found"}
+    # Excluir rutas de API y documentación - estas deben ser manejadas por FastAPI
+    if (full_path.startswith("api/") or 
+        full_path in ["docs", "redoc", "openapi.json"] or
+        full_path.startswith("docs/") or 
+        full_path.startswith("redoc/")):
+        # Estas rutas no deberían llegar aquí si están configuradas correctamente
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="Not Found")
     
     # Para cualquier otra ruta, servir el index.html de la SPA
     frontend_path = os.path.join(settings.STATIC_DIR, "index.html")
