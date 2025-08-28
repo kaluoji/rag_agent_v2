@@ -66,12 +66,16 @@ from app.core.security_middleware import (
     SecurityHeadersMiddleware,
     RateLimitMiddleware,
     RequestValidationMiddleware,
-    AuditMiddleware
+    AuditMiddleware,
+    ExternalAPIRateLimitMiddleware,
+    ExternalAPIAuditMiddleware
 )
 
 # Configurar middleware de seguridad (orden importa)
+app.add_middleware(ExternalAPIAuditMiddleware)  # External API audit logging
 app.add_middleware(AuditMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(ExternalAPIRateLimitMiddleware)  # External API specific rate limiting
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(RequestValidationMiddleware)
 app.add_middleware(AuthMiddleware)
