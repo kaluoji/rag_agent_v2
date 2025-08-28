@@ -9,13 +9,15 @@ from pydantic_ai.models.openai import OpenAIModel
 from pydantic_ai.settings import ModelSettings
 import pandas as pd
 from app.core.config import settings
+from app.services.http_client_service import get_secure_client
+from app.core.secrets_manager import secure_settings
 
 # Configuración básica
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Modelo simplificado - similar al de referencia
-model = OpenAIModel(settings.llm_model, api_key=settings.openai_api_key)
+# Modelo simplificado - similar al de referencia usando secure_settings
+model = OpenAIModel(settings.llm_model, api_key=secure_settings.openai_api_key)
 
 # URLs controladas para scraping
 REGULATORY_URLS = [
@@ -159,49 +161,52 @@ async def fetch_regulatory_content(ctx, source_identifier: str = "all") -> str:
     combined_content = []
     successful_sources = 0
     
-    # Process each URL in our controlled list
-    async with httpx.AsyncClient(
-        headers=headers, 
-        timeout=30,
-        follow_redirects=True,
-        limits=httpx.Limits(max_keepalive_connections=5, max_connections=10)
-    ) as client:
-        
-        for source in urls_to_process:
-            try:
-                logger.info(f"Fetching content from: {source['name']}")
-                response = await client.get(source["url"])
-                
-                if response.status_code == 200:
-                    # Verify content is HTML
-                    content_type = response.headers.get('content-type', '').lower()
-                    if 'text/html' in content_type:
-                        # Parse and clean the content
-                        soup = BeautifulSoup(response.text, "html.parser")
-                        
-                        # Remove unnecessary elements
-                        for element in soup(["script", "style", "nav", "header", "footer", "aside"]):
-                            element.decompose()
-                        
-                        # Extract clean text
-                        text_content = soup.get_text()
-                        lines = [line.strip() for line in text_content.split('\n') if line.strip()]
-                        clean_text = '\n'.join(lines)
-                        
-                        # Add source identification and content
-                        source_header = f"\n--- CONTENT FROM: {source['name']} ({source['type']}) ---\n"
-                        combined_content.append(source_header + clean_text)
-                        successful_sources += 1
-                        
-                        logger.info(f"Successfully extracted {len(clean_text)} characters from {source['name']}")
-                    else:
-                        logger.warning(f"Non-HTML content from {source['name']}: {content_type}")
-                else:
-                    logger.warning(f"HTTP {response.status_code} from {source['name']}: {source['url']}")
+    # Process each URL in our controlled list using secure client
+    secure_client = get_secure_client("web_scraping")
+    
+    # Configure security for scraping
+    for source in urls_to_process:
+        parsed_url = httpx.URL(source["url"])
+        if parsed_url.host:
+            secure_client.allow_host(parsed_url.host)
+            secure_client.configure_rate_limit(parsed_url.host, 10, 60)  # 10 requests per minute
+    
+    # Process each source with the secure client
+    for source in urls_to_process:
+        try:
+            logger.info(f"Fetching content from: {source['name']}")
+            response = await secure_client.get(source["url"], headers=headers)
+            
+            if response.status_code == 200:
+                # Verify content is HTML
+                content_type = response.headers.get('content-type', '').lower()
+                if 'text/html' in content_type:
+                    # Parse and clean the content
+                    soup = BeautifulSoup(response.text, "html.parser")
                     
-            except Exception as e:
-                logger.error(f"Error processing {source['name']}: {str(e)}")
-                continue
+                    # Remove unnecessary elements
+                    for element in soup(["script", "style", "nav", "header", "footer", "aside"]):
+                        element.decompose()
+                    
+                    # Extract clean text
+                    text_content = soup.get_text()
+                    lines = [line.strip() for line in text_content.split('\n') if line.strip()]
+                    clean_text = '\n'.join(lines)
+                    
+                    # Add source identification and content
+                    source_header = f"\n--- CONTENT FROM: {source['name']} ({source['type']}) ---\n"
+                    combined_content.append(source_header + clean_text)
+                    successful_sources += 1
+                    
+                    logger.info(f"Successfully extracted {len(clean_text)} characters from {source['name']}")
+                else:
+                    logger.warning(f"Non-HTML content from {source['name']}: {content_type}")
+            else:
+                logger.warning(f"HTTP {response.status_code} from {source['name']}: {source['url']}")
+                
+        except Exception as e:
+            logger.error(f"Error processing {source['name']}: {str(e)}")
+            continue
     
     # Combine all successful content
     if combined_content:
