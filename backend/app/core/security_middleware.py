@@ -12,6 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 import redis
 from app.core.config import settings
+from app.services.http_client_service import ExternalAPIClients
 
 logger = logging.getLogger(__name__)
 
@@ -436,6 +437,312 @@ class AuditMiddleware(BaseHTTPMiddleware):
             "/api/auth/reset-password"
         ]
         return any(path.startswith(sensitive_path) for sensitive_path in sensitive_paths)
+    
+    def _get_client_ip(self, request: Request) -> str:
+        """Get client IP address"""
+        forwarded_for = request.headers.get("X-Forwarded-For")
+        if forwarded_for:
+            return forwarded_for.split(",")[0].strip()
+        return request.client.host if request.client else "unknown"
+
+
+class ExternalAPIRateLimitMiddleware(BaseHTTPMiddleware):
+    """Rate limiting middleware specifically for external API integrations"""
+    
+    def __init__(self, app, redis_client: Optional[redis.Redis] = None):
+        super().__init__(app)
+        self.redis_client = redis_client or self._get_redis_client()
+        self.enabled = self.redis_client is not None
+        
+        # Service-specific rate limits (per service per minute)
+        self.service_limits = {
+            'openai': {'limit': 60, 'window': 60},
+            'supabase': {'limit': 100, 'window': 60},
+            'webhook': {'limit': 30, 'window': 60},
+            'scraping': {'limit': 20, 'window': 60},
+            'default': {'limit': 50, 'window': 60}
+        }
+    
+    def _get_redis_client(self) -> Optional[redis.Redis]:
+        """Initialize Redis client for rate limiting"""
+        if not settings.REDIS_URL or settings.REDIS_URL == "":
+            logger.info("Redis URL not configured, external API rate limiting disabled")
+            return None
+            
+        try:
+            client = redis.from_url(
+                settings.REDIS_URL,
+                password=settings.REDIS_PASSWORD,
+                db=settings.REDIS_DB,
+                decode_responses=True
+            )
+            client.ping()
+            return client
+        except Exception as e:
+            logger.warning(f"Redis not available for external API rate limiting: {e}")
+            return None
+    
+    async def dispatch(self, request: Request, call_next):
+        # Only apply to external API integration endpoints
+        if not self._is_external_api_endpoint(request.url.path):
+            return await call_next(request)
+        
+        service_type = self._get_service_type(request.url.path)
+        user_id = getattr(request.state, 'user_id', None)
+        
+        # Check rate limit
+        if not await self._check_external_api_rate_limit(service_type, user_id):
+            service_config = self.service_limits.get(service_type, self.service_limits['default'])
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "error": "External API rate limit exceeded",
+                    "message": f"Too many {service_type} API requests. Limit: {service_config['limit']} per {service_config['window']} seconds",
+                    "service": service_type,
+                    "retry_after": service_config['window']
+                },
+                headers={"Retry-After": str(service_config['window'])}
+            )
+        
+        return await call_next(request)
+    
+    def _is_external_api_endpoint(self, path: str) -> bool:
+        """Check if endpoint involves external API calls"""
+        external_api_patterns = [
+            '/api/query',      # Uses OpenAI
+            '/api/report',     # Uses OpenAI + document processing
+            '/api/document',   # May use external services
+            '/api/webhook',    # Webhook processing
+            '/api/scraping'    # Web scraping
+        ]
+        return any(path.startswith(pattern) for pattern in external_api_patterns)
+    
+    def _get_service_type(self, path: str) -> str:
+        """Determine service type from request path"""
+        if '/webhook' in path:
+            return 'webhook'
+        elif '/scraping' in path:
+            return 'scraping'
+        elif any(endpoint in path for endpoint in ['/query', '/report']):
+            return 'openai'
+        elif '/document' in path:
+            return 'supabase'
+        return 'default'
+    
+    async def _check_external_api_rate_limit(self, service_type: str, user_id: Optional[int]) -> bool:
+        """Check external API rate limit"""
+        if not self.enabled:
+            return True
+        
+        service_config = self.service_limits.get(service_type, self.service_limits['default'])
+        now = int(time.time())
+        window_start = now - service_config['window']
+        
+        # Create unique key for user + service combination
+        key = f"external_api_rate_limit:{service_type}:{user_id or 'anonymous'}"
+        
+        try:
+            pipe = self.redis_client.pipeline()
+            
+            # Remove old entries
+            pipe.zremrangebyscore(key, 0, window_start)
+            
+            # Count current requests
+            pipe.zcard(key)
+            
+            # Add current request
+            pipe.zadd(key, {str(now): now})
+            
+            # Set expiration
+            pipe.expire(key, service_config['window'])
+            
+            results = pipe.execute()
+            request_count = results[1]
+            
+            if request_count >= service_config['limit']:
+                logger.warning(
+                    f"External API rate limit exceeded for user {user_id}, service {service_type}: "
+                    f"{request_count}/{service_config['limit']} requests"
+                )
+                return False
+            
+            return True
+            
+        except Exception as e:
+            logger.error(f"External API rate limiting error: {e}")
+            return True  # Fail open
+    
+    def get_rate_limit_status(self, service_type: str, user_id: Optional[int]) -> Dict[str, Any]:
+        """Get current rate limit status for debugging"""
+        if not self.enabled:
+            return {'status': 'disabled'}
+        
+        service_config = self.service_limits.get(service_type, self.service_limits['default'])
+        now = int(time.time())
+        window_start = now - service_config['window']
+        
+        key = f"external_api_rate_limit:{service_type}:{user_id or 'anonymous'}"
+        
+        try:
+            # Count current requests in window
+            current_count = self.redis_client.zcount(key, window_start, now)
+            remaining = max(0, service_config['limit'] - current_count)
+            
+            return {
+                'status': 'active',
+                'service': service_type,
+                'current': current_count,
+                'limit': service_config['limit'],
+                'remaining': remaining,
+                'window': service_config['window'],
+                'reset_time': now + service_config['window']
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting rate limit status: {e}")
+            return {'status': 'error', 'error': str(e)}
+
+
+class ExternalAPIAuditMiddleware(BaseHTTPMiddleware):
+    """Enhanced audit logging for external API interactions"""
+    
+    def __init__(self, app, audit_logger: Optional[logging.Logger] = None):
+        super().__init__(app)
+        self.audit_logger = audit_logger or logging.getLogger("external_api_audit")
+        
+    async def dispatch(self, request: Request, call_next):
+        # Only audit external API endpoints
+        if not self._is_external_api_endpoint(request.url.path):
+            return await call_next(request)
+        
+        start_time = time.time()
+        service_type = self._get_service_type(request.url.path)
+        
+        # Pre-request logging
+        await self._log_api_request(request, service_type)
+        
+        try:
+            response = await call_next(request)
+            
+            # Post-request logging
+            await self._log_api_response(request, response, service_type, start_time)
+            
+            # Log external API client stats if available
+            await self._log_client_stats(service_type)
+            
+            return response
+            
+        except Exception as e:
+            # Log error
+            await self._log_api_error(request, e, service_type, start_time)
+            raise
+    
+    def _is_external_api_endpoint(self, path: str) -> bool:
+        """Check if endpoint involves external API calls"""
+        external_api_patterns = [
+            '/api/query', '/api/report', '/api/document', 
+            '/api/webhook', '/api/scraping'
+        ]
+        return any(path.startswith(pattern) for pattern in external_api_patterns)
+    
+    def _get_service_type(self, path: str) -> str:
+        """Determine service type from request path"""
+        if '/webhook' in path:
+            return 'webhook'
+        elif '/scraping' in path:
+            return 'scraping'
+        elif any(endpoint in path for endpoint in ['/query', '/report']):
+            return 'openai'
+        elif '/document' in path:
+            return 'supabase'
+        return 'default'
+    
+    async def _log_api_request(self, request: Request, service_type: str):
+        """Log incoming external API request"""
+        user_id = getattr(request.state, 'user_id', None)
+        
+        log_data = {
+            'event': 'external_api_request',
+            'timestamp': time.time(),
+            'service_type': service_type,
+            'method': request.method,
+            'path': request.url.path,
+            'user_id': user_id,
+            'client_ip': self._get_client_ip(request),
+            'user_agent': request.headers.get('user-agent', '')[:200]  # Truncate
+        }
+        
+        self.audit_logger.info(json.dumps(log_data))
+    
+    async def _log_api_response(self, request: Request, response: Response, 
+                               service_type: str, start_time: float):
+        """Log external API response"""
+        duration = time.time() - start_time
+        user_id = getattr(request.state, 'user_id', None)
+        
+        log_data = {
+            'event': 'external_api_response',
+            'timestamp': time.time(),
+            'service_type': service_type,
+            'method': request.method,
+            'path': request.url.path,
+            'status_code': response.status_code,
+            'duration_ms': int(duration * 1000),
+            'user_id': user_id,
+            'client_ip': self._get_client_ip(request)
+        }
+        
+        # Log level based on status code
+        if response.status_code >= 500:
+            self.audit_logger.error(json.dumps(log_data))
+        elif response.status_code >= 400:
+            self.audit_logger.warning(json.dumps(log_data))
+        else:
+            self.audit_logger.info(json.dumps(log_data))
+    
+    async def _log_api_error(self, request: Request, error: Exception, 
+                            service_type: str, start_time: float):
+        """Log external API error"""
+        duration = time.time() - start_time
+        user_id = getattr(request.state, 'user_id', None)
+        
+        log_data = {
+            'event': 'external_api_error',
+            'timestamp': time.time(),
+            'service_type': service_type,
+            'method': request.method,
+            'path': request.url.path,
+            'error_type': type(error).__name__,
+            'error_message': str(error)[:500],  # Truncate long errors
+            'duration_ms': int(duration * 1000),
+            'user_id': user_id,
+            'client_ip': self._get_client_ip(request)
+        }
+        
+        self.audit_logger.error(json.dumps(log_data))
+    
+    async def _log_client_stats(self, service_type: str):
+        """Log HTTP client statistics periodically"""
+        try:
+            # Get stats from HTTP clients
+            all_stats = ExternalAPIClients.get_all_stats()
+            
+            if service_type in all_stats:
+                stats = all_stats[service_type]
+                
+                log_data = {
+                    'event': 'external_api_client_stats',
+                    'timestamp': time.time(),
+                    'service_type': service_type,
+                    'circuit_breakers': stats.get('circuit_breakers', {}),
+                    'rate_limiters': stats.get('rate_limiters', {}),
+                    'total_requests': stats.get('total_requests', 0)
+                }
+                
+                self.audit_logger.info(json.dumps(log_data))
+                
+        except Exception as e:
+            logger.debug(f"Error logging client stats: {e}")
     
     def _get_client_ip(self, request: Request) -> str:
         """Get client IP address"""
