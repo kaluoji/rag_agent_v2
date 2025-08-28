@@ -363,6 +363,140 @@ class AuditService:
         except Exception as e:
             logger.error(f"Error detecting suspicious activity: {e}")
             return []
+    
+    async def log_webhook_received(
+        self,
+        source: str,
+        event: str,
+        webhook_id: Optional[str] = None,
+        user_id: Optional[int] = None,
+        ip_address: Optional[str] = None
+    ) -> Optional[AuditLog]:
+        """
+        Log webhook reception for audit trail
+        
+        Args:
+            source: Webhook source
+            event: Event type
+            webhook_id: Unique webhook ID
+            user_id: User processing webhook
+            ip_address: Source IP
+            
+        Returns:
+            Audit log entry
+        """
+        return await self.log_action(
+            user_id=user_id,
+            action="webhook_received",
+            resource=f"webhook/{source}",
+            details={
+                "source": source,
+                "event": event,
+                "webhook_id": webhook_id
+            },
+            ip_address=ip_address,
+            success=True
+        )
+    
+    async def log_webhook_error(
+        self,
+        source: str,
+        event: str,
+        error: str,
+        user_id: Optional[int] = None,
+        ip_address: Optional[str] = None
+    ) -> Optional[AuditLog]:
+        """
+        Log webhook processing error
+        
+        Args:
+            source: Webhook source
+            event: Event type
+            error: Error message
+            user_id: User processing webhook
+            ip_address: Source IP
+            
+        Returns:
+            Audit log entry
+        """
+        return await self.log_action(
+            user_id=user_id,
+            action="webhook_error",
+            resource=f"webhook/{source}",
+            details={
+                "source": source,
+                "event": event,
+                "error": error[:500]  # Truncate long errors
+            },
+            ip_address=ip_address,
+            success=False,
+            error_message=error
+        )
+    
+    async def get_recent_webhook_stats(self, hours: int = 24) -> Dict[str, Any]:
+        """
+        Get recent webhook statistics
+        
+        Args:
+            hours: Hours to look back
+            
+        Returns:
+            Webhook statistics
+        """
+        if not self.db:
+            return {"total": 0, "successful": 0, "failed": 0}
+        
+        try:
+            since = datetime.utcnow() - timedelta(hours=hours)
+            
+            # Total webhooks
+            total_webhooks = self.db.query(AuditLog).filter(
+                and_(
+                    AuditLog.action.in_(["webhook_received", "webhook_error"]),
+                    AuditLog.timestamp >= since
+                )
+            ).count()
+            
+            # Successful webhooks
+            successful_webhooks = self.db.query(AuditLog).filter(
+                and_(
+                    AuditLog.action == "webhook_received",
+                    AuditLog.timestamp >= since,
+                    AuditLog.success == True
+                )
+            ).count()
+            
+            # Failed webhooks
+            failed_webhooks = self.db.query(AuditLog).filter(
+                and_(
+                    AuditLog.action == "webhook_error",
+                    AuditLog.timestamp >= since
+                )
+            ).count()
+            
+            # Webhooks by source
+            webhooks_by_source = self.db.query(
+                AuditLog.resource,
+                self.db.func.count(AuditLog.id).label('count')
+            ).filter(
+                and_(
+                    AuditLog.action.in_(["webhook_received", "webhook_error"]),
+                    AuditLog.timestamp >= since
+                )
+            ).group_by(AuditLog.resource).all()
+            
+            return {
+                "total": total_webhooks,
+                "successful": successful_webhooks,
+                "failed": failed_webhooks,
+                "success_rate": round((successful_webhooks / total_webhooks * 100) if total_webhooks > 0 else 0, 2),
+                "by_source": [{"source": resource, "count": count} for resource, count in webhooks_by_source],
+                "period_hours": hours
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting webhook statistics: {e}")
+            return {"total": 0, "successful": 0, "failed": 0, "error": str(e)}
 
 # Función factory para obtener servicio de auditoría
 def get_audit_service(db_session: Session = None) -> AuditService:

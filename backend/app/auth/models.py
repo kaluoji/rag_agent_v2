@@ -36,6 +36,10 @@ class Permission(str, Enum):
     # Documentos
     UPLOAD_DOCUMENTS = "upload:documents"
     DELETE_DOCUMENTS = "delete:documents"
+    
+    # Webhooks
+    WEBHOOK_VIEW = "view:webhooks"
+    WEBHOOK_MANAGE = "manage:webhooks"
 
 # Mapeo de roles a permisos
 ROLE_PERMISSIONS = {
@@ -43,7 +47,8 @@ ROLE_PERMISSIONS = {
         Permission.READ_QUERIES, Permission.CREATE_QUERIES,
         Permission.READ_REPORTS, Permission.CREATE_REPORTS, Permission.DELETE_REPORTS,
         Permission.MANAGE_USERS, Permission.MANAGE_SYSTEM, Permission.VIEW_AUDIT_LOGS,
-        Permission.UPLOAD_DOCUMENTS, Permission.DELETE_DOCUMENTS
+        Permission.UPLOAD_DOCUMENTS, Permission.DELETE_DOCUMENTS,
+        Permission.WEBHOOK_VIEW, Permission.WEBHOOK_MANAGE
     ],
     UserRole.ANALYST: [
         Permission.READ_QUERIES, Permission.CREATE_QUERIES,
