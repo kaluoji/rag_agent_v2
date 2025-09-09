@@ -1,0 +1,528 @@
+name: Infrastructure Deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy to'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+        - staging
+        - prod
+      terraform_action:
+        description: 'Terraform action to perform'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+        - plan
+        - apply
+        - destroy
+      deploy_k8s:
+        description: 'Deploy Kubernetes manifests'
+        required: false
+        default: true
+        type: boolean
+  push:
+    paths:
+    - 'infrastructure/**'
+    - '.github/workflows/infrastructure-deploy.yml'
+    branches:
+    - master
+    - main
+  pull_request:
+    paths:
+    - 'infrastructure/**'
+    - '.github/workflows/infrastructure-deploy.yml'
+
+env:
+  AWS_REGION: us-west-2
+  TERRAFORM_VERSION: 1.6.0
+  KUBECTL_VERSION: v1.28.0
+
+jobs:
+  terraform-plan:
+    name: Terraform Plan
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.terraform_action == 'plan')
+    
+    strategy:
+      matrix:
+        environment: [staging]
+        include:
+        - environment: staging
+          aws_account_id: ${{ secrets.AWS_STAGING_ACCOUNT_ID }}
+        - environment: prod
+          aws_account_id: ${{ secrets.AWS_PROD_ACCOUNT_ID }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: arn:aws:iam::${{ matrix.aws_account_id }}:role/github-actions-terraform
+        role-session-name: terraform-plan-${{ matrix.environment }}
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TERRAFORM_VERSION }}
+        terraform_wrapper: false
+
+    - name: Terraform Format Check
+      run: terraform fmt -check -recursive
+      working-directory: infrastructure/terraform
+
+    - name: Terraform Init
+      run: |
+        cd infrastructure/terraform/aws
+        terraform init \
+          -backend-config="bucket=${{ secrets.TERRAFORM_STATE_BUCKET }}" \
+          -backend-config="key=${{ matrix.environment }}/terraform.tfstate" \
+          -backend-config="region=${{ env.AWS_REGION }}"
+
+    - name: Terraform Validate
+      run: |
+        cd infrastructure/terraform/aws
+        terraform validate
+
+    - name: Terraform Plan
+      id: plan
+      run: |
+        cd infrastructure/terraform/aws
+        terraform plan \
+          -var-file="environments/${{ matrix.environment }}.tfvars" \
+          -out=tfplan \
+          -no-color
+      continue-on-error: true
+
+    - name: Comment PR with Plan
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const output = `#### Terraform Plan for \`${{ matrix.environment }}\` 📖
+          
+          <details><summary>Show Plan</summary>
+          
+          \`\`\`terraform
+          ${{ steps.plan.outputs.stdout }}
+          \`\`\`
+          
+          </details>
+          
+          *Pusher: @${{ github.actor }}, Action: \`${{ github.event_name }}\`*`;
+          
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: output
+          })
+
+    - name: Upload Terraform Plan
+      if: steps.plan.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: terraform-plan-${{ matrix.environment }}
+        path: infrastructure/terraform/aws/tfplan
+        retention-days: 5
+
+    - name: Terraform Plan Status
+      if: steps.plan.outcome == 'failure'
+      run: exit 1
+
+  terraform-apply:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    if: |
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.terraform_action == 'apply')
+    needs: []
+    
+    environment: 
+      name: ${{ github.event.inputs.environment || 'staging' }}
+      url: https://${{ github.event.inputs.environment || 'staging' }}.yourdomain.com
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-terraform
+        role-session-name: terraform-apply
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ env.TERRAFORM_VERSION }}
+
+    - name: Terraform Init
+      run: |
+        cd infrastructure/terraform/aws
+        terraform init \
+          -backend-config="bucket=${{ secrets.TERRAFORM_STATE_BUCKET }}" \
+          -backend-config="key=${{ github.event.inputs.environment || 'staging' }}/terraform.tfstate" \
+          -backend-config="region=${{ env.AWS_REGION }}"
+
+    - name: Terraform Apply
+      id: apply
+      run: |
+        cd infrastructure/terraform/aws
+        terraform apply \
+          -var-file="environments/${{ github.event.inputs.environment || 'staging' }}.tfvars" \
+          -auto-approve
+
+    - name: Save Terraform Outputs
+      id: terraform_outputs
+      run: |
+        cd infrastructure/terraform/aws
+        echo "eks_cluster_name=$(terraform output -raw eks_cluster_name)" >> $GITHUB_OUTPUT
+        echo "alb_dns_name=$(terraform output -raw alb_dns_name)" >> $GITHUB_OUTPUT
+        echo "ecr_repositories=$(terraform output -json ecr_repositories)" >> $GITHUB_OUTPUT
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig \
+          --region ${{ env.AWS_REGION }} \
+          --name ${{ steps.terraform_outputs.outputs.eks_cluster_name }}
+
+    - name: Test Kubernetes connection
+      run: |
+        kubectl cluster-info
+        kubectl get nodes
+
+  build-and-push-images:
+    name: Build and Push Container Images
+    runs-on: ubuntu-latest
+    needs: terraform-apply
+    if: |
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_k8s)
+    
+    outputs:
+      backend_image: ${{ steps.build_backend.outputs.image }}
+      frontend_image: ${{ steps.build_frontend.outputs.image }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-ecr
+        role-session-name: build-images
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Login to Amazon ECR
+      id: login_ecr
+      uses: aws-actions/amazon-ecr-login@v2
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build and push backend image
+      id: build_backend
+      uses: docker/build-push-action@v5
+      with:
+        context: ./backend
+        file: ./backend/Dockerfile
+        push: true
+        tags: |
+          ${{ steps.login_ecr.outputs.registry }}/rag-agent-backend:${{ github.sha }}
+          ${{ steps.login_ecr.outputs.registry }}/rag-agent-backend:latest
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        platforms: linux/amd64
+        build-args: |
+          BUILDKIT_INLINE_CACHE=1
+
+    - name: Build and push frontend image
+      id: build_frontend
+      uses: docker/build-push-action@v5
+      with:
+        context: ./frontend
+        file: ./frontend/Dockerfile
+        push: true
+        tags: |
+          ${{ steps.login_ecr.outputs.registry }}/rag-agent-frontend:${{ github.sha }}
+          ${{ steps.login_ecr.outputs.registry }}/rag-agent-frontend:latest
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+        platforms: linux/amd64
+
+    - name: Output image URLs
+      run: |
+        echo "Backend image: ${{ steps.login_ecr.outputs.registry }}/rag-agent-backend:${{ github.sha }}"
+        echo "Frontend image: ${{ steps.login_ecr.outputs.registry }}/rag-agent-frontend:${{ github.sha }}"
+
+  deploy-kubernetes:
+    name: Deploy to Kubernetes
+    runs-on: ubuntu-latest
+    needs: [terraform-apply, build-and-push-images]
+    if: |
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_k8s)
+    
+    environment: 
+      name: ${{ github.event.inputs.environment || 'staging' }}
+      url: https://${{ github.event.inputs.environment || 'staging' }}.yourdomain.com
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-k8s
+        role-session-name: deploy-k8s
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: ${{ env.KUBECTL_VERSION }}
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig \
+          --region ${{ env.AWS_REGION }} \
+          --name ${{ secrets.EKS_CLUSTER_NAME }}
+
+    - name: Install Helm
+      uses: azure/setup-helm@v3
+      with:
+        version: '3.13.0'
+
+    - name: Deploy Nginx Ingress Controller
+      run: |
+        if ! kubectl get namespace ingress-nginx; then
+          echo "Installing Nginx Ingress Controller..."
+          chmod +x infrastructure/nginx/install-nginx-ingress.sh
+          ./infrastructure/nginx/install-nginx-ingress.sh
+        else
+          echo "Nginx Ingress Controller already installed, updating..."
+          kubectl apply -f infrastructure/nginx/nginx-ingress-controller.yaml
+        fi
+
+    - name: Create secrets from GitHub secrets
+      run: |
+        # Create or update secrets
+        kubectl create namespace rag-agent-v2 --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Database secret
+        kubectl create secret generic rag-agent-database \
+          --from-literal=DATABASE_URL="${{ secrets.DATABASE_URL }}" \
+          --from-literal=POSTGRES_USER="${{ secrets.POSTGRES_USER }}" \
+          --from-literal=POSTGRES_PASSWORD="${{ secrets.POSTGRES_PASSWORD }}" \
+          --from-literal=POSTGRES_DB="${{ secrets.POSTGRES_DB }}" \
+          -n rag-agent-v2 \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        # API secrets
+        kubectl create secret generic rag-agent-api \
+          --from-literal=SECRET_KEY="${{ secrets.SECRET_KEY }}" \
+          --from-literal=OPENAI_API_KEY="${{ secrets.OPENAI_API_KEY }}" \
+          --from-literal=JWT_SECRET_KEY="${{ secrets.JWT_SECRET_KEY }}" \
+          -n rag-agent-v2 \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Supabase secrets
+        kubectl create secret generic rag-agent-supabase \
+          --from-literal=SUPABASE_URL="${{ secrets.SUPABASE_URL }}" \
+          --from-literal=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY }}" \
+          --from-literal=SUPABASE_SERVICE_ROLE_KEY="${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}" \
+          -n rag-agent-v2 \
+          --dry-run=client -o yaml | kubectl apply -f -
+
+    - name: Update image tags in manifests
+      run: |
+        # Update backend image
+        sed -i "s|your-registry/rag-agent-backend:latest|${{ secrets.ECR_REGISTRY }}/rag-agent-backend:${{ github.sha }}|g" infrastructure/k8s/backend-deployment.yaml
+        
+        # Update frontend image
+        sed -i "s|your-registry/rag-agent-frontend:latest|${{ secrets.ECR_REGISTRY }}/rag-agent-frontend:${{ github.sha }}|g" infrastructure/k8s/frontend-deployment.yaml
+
+    - name: Apply Kubernetes manifests
+      run: |
+        # Apply in order
+        kubectl apply -f infrastructure/k8s/namespace.yaml
+        kubectl apply -f infrastructure/k8s/configmap.yaml
+        kubectl apply -f infrastructure/k8s/persistent-volumes.yaml
+        kubectl apply -f infrastructure/k8s/rbac.yaml
+        kubectl apply -f infrastructure/k8s/backend-deployment.yaml
+        kubectl apply -f infrastructure/k8s/frontend-deployment.yaml
+        kubectl apply -f infrastructure/k8s/nginx-deployment.yaml
+        kubectl apply -f infrastructure/k8s/services.yaml
+        kubectl apply -f infrastructure/k8s/ingress.yaml
+        kubectl apply -f infrastructure/k8s/autoscaling.yaml
+        kubectl apply -f infrastructure/k8s/network-policies.yaml
+        kubectl apply -f infrastructure/k8s/monitoring.yaml
+
+    - name: Wait for deployments
+      run: |
+        kubectl wait --for=condition=available --timeout=600s deployment/rag-agent-backend -n rag-agent-v2
+        kubectl wait --for=condition=available --timeout=300s deployment/rag-agent-frontend -n rag-agent-v2
+        kubectl wait --for=condition=available --timeout=300s deployment/rag-agent-nginx -n rag-agent-v2
+
+    - name: Run database migrations
+      run: |
+        # Run migrations in a Job
+        kubectl create job --from=deployment/rag-agent-backend migrate-db-$(date +%s) -n rag-agent-v2 --dry-run=client -o yaml > migrate-job.yaml
+        # Override command to run migrations
+        sed -i 's|image: .*|image: ${{ secrets.ECR_REGISTRY }}/rag-agent-backend:${{ github.sha }}|' migrate-job.yaml
+        sed -i '/containers:/a\        command: ["python", "scripts/db_migrate.py", "upgrade"]' migrate-job.yaml
+        kubectl apply -f migrate-job.yaml
+        
+        # Wait for migration job to complete
+        kubectl wait --for=condition=complete job/migrate-db-* -n rag-agent-v2 --timeout=300s
+
+    - name: Verify deployment
+      run: |
+        echo "Checking deployment status..."
+        kubectl get pods -n rag-agent-v2
+        kubectl get services -n rag-agent-v2
+        kubectl get ingress -n rag-agent-v2
+        
+        # Test health endpoint
+        echo "Testing health endpoint..."
+        kubectl port-forward service/rag-agent-backend 8080:8000 -n rag-agent-v2 &
+        sleep 10
+        curl -f http://localhost:8080/api/health || echo "Health check failed"
+        pkill -f "kubectl port-forward" || true
+
+    - name: Deploy monitoring
+      if: github.event.inputs.environment == 'prod' || github.ref == 'refs/heads/master'
+      run: |
+        # Install Prometheus and Grafana monitoring stack
+        helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+        helm repo update
+        
+        helm upgrade --install prometheus prometheus-community/kube-prometheus-stack \
+          --namespace monitoring --create-namespace \
+          --set grafana.adminPassword=${{ secrets.GRAFANA_ADMIN_PASSWORD }} \
+          --set prometheus.prometheusSpec.retention=30d \
+          --set prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage=50Gi
+
+    - name: Cleanup old resources
+      run: |
+        # Clean up old ReplicaSets
+        kubectl delete rs --all -n rag-agent-v2 --cascade=orphan
+        
+        # Clean up completed jobs older than 1 day
+        kubectl get jobs -n rag-agent-v2 -o go-template='{{range .items}}{{if eq .status.conditions.0.type "Complete"}}{{if gt (.status.completionTime | .metadata.creationTimestamp) 86400}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}{{end}}' | xargs --no-run-if-empty kubectl delete job -n rag-agent-v2
+
+  rollback:
+    name: Rollback Deployment
+    runs-on: ubuntu-latest
+    if: failure() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [deploy-kubernetes]
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/github-actions-k8s
+        aws-region: ${{ env.AWS_REGION }}
+
+    - name: Install kubectl
+      uses: azure/setup-kubectl@v3
+      with:
+        version: ${{ env.KUBECTL_VERSION }}
+
+    - name: Update kubeconfig
+      run: |
+        aws eks update-kubeconfig \
+          --region ${{ env.AWS_REGION }} \
+          --name ${{ secrets.EKS_CLUSTER_NAME }}
+
+    - name: Rollback deployments
+      run: |
+        echo "Rolling back deployments..."
+        kubectl rollout undo deployment/rag-agent-backend -n rag-agent-v2
+        kubectl rollout undo deployment/rag-agent-frontend -n rag-agent-v2
+        kubectl rollout undo deployment/rag-agent-nginx -n rag-agent-v2
+        
+        # Wait for rollback to complete
+        kubectl rollout status deployment/rag-agent-backend -n rag-agent-v2 --timeout=300s
+        kubectl rollout status deployment/rag-agent-frontend -n rag-agent-v2 --timeout=300s
+        kubectl rollout status deployment/rag-agent-nginx -n rag-agent-v2 --timeout=300s
+
+    - name: Notify rollback
+      if: always()
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const message = `🔄 **Deployment Rollback**
+          
+          The deployment for commit \`${{ github.sha }}\` has been rolled back due to deployment failure.
+          
+          Please check the logs and fix any issues before redeploying.
+          
+          Environment: ${{ github.event.inputs.environment || 'staging' }}
+          Actor: @${{ github.actor }}`;
+          
+          if (context.eventName === 'push') {
+            github.rest.repos.createCommitComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: context.sha,
+              body: message
+            });
+          }
+
+  security-scan:
+    name: Security Scan Infrastructure
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Run Checkov scan on Terraform
+      uses: bridgecrewio/checkov-action@master
+      with:
+        directory: infrastructure/terraform
+        framework: terraform
+        output_format: sarif
+        output_file_path: checkov-terraform.sarif
+        soft_fail: true
+
+    - name: Run Checkov scan on Kubernetes
+      uses: bridgecrewio/checkov-action@master
+      with:
+        directory: infrastructure/k8s
+        framework: kubernetes
+        output_format: sarif
+        output_file_path: checkov-k8s.sarif
+        soft_fail: true
+
+    - name: Upload Terraform scan results
+      if: always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: checkov-terraform.sarif
+        category: terraform-security
+
+    - name: Upload Kubernetes scan results
+      if: always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: checkov-k8s.sarif
+        category: kubernetes-security

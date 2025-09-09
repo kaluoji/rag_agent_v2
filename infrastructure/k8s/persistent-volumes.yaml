@@ -1,0 +1,215 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-agent-uploads
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-uploads
+    app.kubernetes.io/component: storage
+    app.kubernetes.io/part-of: rag-agent-v2
+  annotations:
+    volume.beta.kubernetes.io/storage-class: "gp3"  # AWS EBS gp3 for better performance
+spec:
+  accessModes:
+  - ReadWriteMany  # Multiple pods can read/write
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: gp3
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-agent-reports
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-reports
+    app.kubernetes.io/component: storage
+    app.kubernetes.io/part-of: rag-agent-v2
+  annotations:
+    volume.beta.kubernetes.io/storage-class: "gp3"
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi
+  storageClassName: gp3
+---
+# Storage Class for high-performance volumes
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  labels:
+    app.kubernetes.io/name: gp3-storage
+    app.kubernetes.io/component: storage-class
+    app.kubernetes.io/part-of: rag-agent-v2
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  type: gp3
+  iops: "3000"
+  throughput: "125"
+  encrypted: "true"
+  fsType: ext4
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+---
+# Storage Class for cost-effective volumes
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp2-retain
+  labels:
+    app.kubernetes.io/name: gp2-retain-storage
+    app.kubernetes.io/component: storage-class
+    app.kubernetes.io/part-of: rag-agent-v2
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  type: gp2
+  encrypted: "true"
+  fsType: ext4
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+---
+# Volume Snapshot Class for backups
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: csi-aws-vsc
+  labels:
+    app.kubernetes.io/name: aws-snapshot-class
+    app.kubernetes.io/component: snapshot-class
+    app.kubernetes.io/part-of: rag-agent-v2
+driver: ebs.csi.aws.com
+deletionPolicy: Retain
+parameters:
+  tagSpecification_1: "Name=rag-agent-v2-snapshot"
+  tagSpecification_2: "Environment=production"
+---
+# Scheduled backup of uploads volume
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: volume-backup-script
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: backup-script
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/part-of: rag-agent-v2
+data:
+  backup.sh: |
+    #!/bin/bash
+    set -e
+    
+    NAMESPACE="rag-agent-v2"
+    PVC_NAME="rag-agent-uploads"
+    SNAPSHOT_NAME="rag-agent-uploads-$(date +%Y%m%d-%H%M%S)"
+    
+    echo "Creating snapshot of PVC: $PVC_NAME"
+    
+    cat <<EOF | kubectl apply -f -
+    apiVersion: snapshot.storage.k8s.io/v1
+    kind: VolumeSnapshot
+    metadata:
+      name: $SNAPSHOT_NAME
+      namespace: $NAMESPACE
+      labels:
+        app.kubernetes.io/name: rag-agent-backup
+        app.kubernetes.io/component: volume-snapshot
+        backup-type: scheduled
+        created-date: $(date +%Y-%m-%d)
+    spec:
+      volumeSnapshotClassName: csi-aws-vsc
+      source:
+        persistentVolumeClaimName: $PVC_NAME
+    EOF
+    
+    echo "Snapshot $SNAPSHOT_NAME created successfully"
+    
+    # Clean up old snapshots (keep last 7 days)
+    echo "Cleaning up old snapshots..."
+    kubectl get volumesnapshots -n $NAMESPACE \
+      -l backup-type=scheduled \
+      --sort-by=.metadata.creationTimestamp \
+      -o name | head -n -7 | xargs --no-run-if-empty kubectl delete -n $NAMESPACE
+    
+    echo "Backup completed successfully"
+---
+# CronJob for automated backups
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: volume-backup-cronjob
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: volume-backup-cronjob
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  schedule: "0 2 * * *"  # Daily at 2 AM
+  timeZone: "UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: volume-backup-job
+        app.kubernetes.io/component: backup
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: volume-backup-pod
+            app.kubernetes.io/component: backup
+        spec:
+          serviceAccountName: volume-backup-sa
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+          containers:
+          - name: backup
+            image: bitnami/kubectl:latest
+            imagePullPolicy: IfNotPresent
+            command: ["/bin/bash"]
+            args: ["/scripts/backup.sh"]
+            env:
+            - name: KUBECONFIG
+              value: /tmp/kubeconfig
+            resources:
+              limits:
+                memory: "128Mi"
+                cpu: "100m"
+              requests:
+                memory: "64Mi"
+                cpu: "50m"
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+              runAsUser: 1000
+              capabilities:
+                drop:
+                - ALL
+            volumeMounts:
+            - name: backup-script
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          volumes:
+          - name: backup-script
+            configMap:
+              name: volume-backup-script
+              defaultMode: 0755
+          - name: tmp
+            emptyDir: {}
+          nodeSelector:
+            kubernetes.io/os: linux

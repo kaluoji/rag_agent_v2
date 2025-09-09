@@ -1,0 +1,475 @@
+# Monitoring and Observability for RAG Agent v2
+
+---
+# ServiceMonitor for Prometheus to scrape backend metrics
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rag-agent-backend
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-backend
+    app.kubernetes.io/component: servicemonitor
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-backend
+      app.kubernetes.io/component: backend-service
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics
+    honorLabels: true
+    scrapeTimeout: 10s
+    metricRelabelings:
+    - sourceLabels: [__name__]
+      regex: 'go_.*'
+      action: drop
+  namespaceSelector:
+    matchNames:
+    - rag-agent-v2
+
+---
+# ServiceMonitor for Nginx metrics
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rag-agent-nginx
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-nginx
+    app.kubernetes.io/component: servicemonitor
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-nginx
+      app.kubernetes.io/component: nginx-service
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics
+    honorLabels: true
+  namespaceSelector:
+    matchNames:
+    - rag-agent-v2
+
+---
+# PrometheusRule for alerting
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rag-agent-alerts
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-alerts
+    app.kubernetes.io/component: prometheus-rule
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  groups:
+  - name: rag-agent.rules
+    interval: 30s
+    rules:
+    
+    # Application Health Alerts
+    - alert: BackendDown
+      expr: up{job="rag-agent-backend"} == 0
+      for: 1m
+      labels:
+        severity: critical
+        component: backend
+      annotations:
+        summary: "RAG Agent Backend is down"
+        description: "Backend service has been down for more than 1 minute"
+        
+    - alert: FrontendDown
+      expr: up{job="rag-agent-frontend"} == 0
+      for: 1m
+      labels:
+        severity: critical
+        component: frontend
+      annotations:
+        summary: "RAG Agent Frontend is down"
+        description: "Frontend service has been down for more than 1 minute"
+        
+    - alert: NginxDown
+      expr: up{job="rag-agent-nginx"} == 0
+      for: 1m
+      labels:
+        severity: critical
+        component: nginx
+      annotations:
+        summary: "RAG Agent Nginx is down"
+        description: "Nginx reverse proxy has been down for more than 1 minute"
+
+    # Performance Alerts
+    - alert: HighResponseTime
+      expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{job="rag-agent-backend"}[5m])) > 2
+      for: 3m
+      labels:
+        severity: warning
+        component: backend
+      annotations:
+        summary: "High response time detected"
+        description: "95th percentile response time is {{ $value }}s for more than 3 minutes"
+        
+    - alert: HighErrorRate
+      expr: rate(http_requests_total{job="rag-agent-backend",status=~"5.."}[5m]) / rate(http_requests_total{job="rag-agent-backend"}[5m]) > 0.1
+      for: 2m
+      labels:
+        severity: critical
+        component: backend
+      annotations:
+        summary: "High error rate detected"
+        description: "Error rate is {{ $value | humanizePercentage }} for more than 2 minutes"
+
+    # Resource Alerts
+    - alert: HighCPUUsage
+      expr: rate(container_cpu_usage_seconds_total{pod=~"rag-agent-.*"}[5m]) > 0.8
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "High CPU usage"
+        description: "CPU usage is above 80% for {{ $labels.pod }}"
+        
+    - alert: HighMemoryUsage
+      expr: container_memory_usage_bytes{pod=~"rag-agent-.*"} / container_spec_memory_limit_bytes > 0.9
+      for: 5m
+      labels:
+        severity: warning
+      annotations:
+        summary: "High memory usage"
+        description: "Memory usage is above 90% for {{ $labels.pod }}"
+
+    # Database Alerts
+    - alert: DatabaseConnectionsHigh
+      expr: database_connections_active / database_connections_max > 0.8
+      for: 2m
+      labels:
+        severity: warning
+        component: database
+      annotations:
+        summary: "High database connections"
+        description: "Database connections are above 80% of the limit"
+        
+    - alert: SlowQueries
+      expr: database_query_duration_seconds{quantile="0.95"} > 1
+      for: 3m
+      labels:
+        severity: warning
+        component: database
+      annotations:
+        summary: "Slow database queries detected"
+        description: "95th percentile query time is {{ $value }}s"
+
+    # Storage Alerts
+    - alert: DiskSpaceHigh
+      expr: (node_filesystem_size_bytes{mountpoint="/app/uploads"} - node_filesystem_avail_bytes{mountpoint="/app/uploads"}) / node_filesystem_size_bytes{mountpoint="/app/uploads"} > 0.85
+      for: 5m
+      labels:
+        severity: warning
+        component: storage
+      annotations:
+        summary: "High disk usage"
+        description: "Disk usage is above 85% for uploads volume"
+
+    # Custom Business Logic Alerts
+    - alert: DocumentProcessingBacklog
+      expr: document_processing_queue_size > 100
+      for: 10m
+      labels:
+        severity: warning
+        component: processing
+      annotations:
+        summary: "High document processing backlog"
+        description: "Document processing queue has {{ $value }} items waiting"
+        
+    - alert: RAGQueryFailureRate
+      expr: rate(rag_query_failures_total[5m]) / rate(rag_queries_total[5m]) > 0.05
+      for: 3m
+      labels:
+        severity: warning
+        component: rag
+      annotations:
+        summary: "High RAG query failure rate"
+        description: "RAG query failure rate is {{ $value | humanizePercentage }}"
+
+---
+# Grafana Dashboard ConfigMap
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-agent-dashboard
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-dashboard
+    app.kubernetes.io/component: grafana-dashboard
+    app.kubernetes.io/part-of: rag-agent-v2
+    grafana_dashboard: "1"
+data:
+  rag-agent-overview.json: |
+    {
+      "dashboard": {
+        "id": null,
+        "title": "RAG Agent v2 - Overview",
+        "tags": ["rag-agent", "application"],
+        "timezone": "browser",
+        "panels": [
+          {
+            "title": "Request Rate",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "rate(http_requests_total{job=\"rag-agent-backend\"}[5m])",
+                "legendFormat": "{{method}} {{status}}"
+              }
+            ],
+            "yAxes": [
+              {
+                "label": "Requests/sec"
+              }
+            ]
+          },
+          {
+            "title": "Response Time",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "histogram_quantile(0.50, rate(http_request_duration_seconds_bucket{job=\"rag-agent-backend\"}[5m]))",
+                "legendFormat": "50th percentile"
+              },
+              {
+                "expr": "histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{job=\"rag-agent-backend\"}[5m]))",
+                "legendFormat": "95th percentile"
+              }
+            ]
+          },
+          {
+            "title": "Error Rate",
+            "type": "graph", 
+            "targets": [
+              {
+                "expr": "rate(http_requests_total{job=\"rag-agent-backend\",status=~\"5..\"}[5m]) / rate(http_requests_total{job=\"rag-agent-backend\"}[5m])",
+                "legendFormat": "Error Rate"
+              }
+            ]
+          },
+          {
+            "title": "Active Users",
+            "type": "stat",
+            "targets": [
+              {
+                "expr": "active_users_total",
+                "legendFormat": "Active Users"
+              }
+            ]
+          },
+          {
+            "title": "Document Processing",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "rate(documents_processed_total[5m])",
+                "legendFormat": "Documents/sec"
+              },
+              {
+                "expr": "document_processing_queue_size",
+                "legendFormat": "Queue Size"
+              }
+            ]
+          },
+          {
+            "title": "RAG Queries",
+            "type": "graph",
+            "targets": [
+              {
+                "expr": "rate(rag_queries_total[5m])",
+                "legendFormat": "Queries/sec"
+              },
+              {
+                "expr": "histogram_quantile(0.95, rate(rag_query_duration_seconds_bucket[5m]))",
+                "legendFormat": "95th percentile latency"
+              }
+            ]
+          }
+        ],
+        "time": {
+          "from": "now-1h",
+          "to": "now"
+        },
+        "refresh": "10s"
+      }
+    }
+
+---
+# Log aggregation and forwarding (Fluent Bit)
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: fluent-bit
+    app.kubernetes.io/component: log-forwarder
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fluent-bit
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fluent-bit
+        app.kubernetes.io/component: log-forwarder
+    spec:
+      serviceAccountName: fluent-bit
+      containers:
+      - name: fluent-bit
+        image: fluent/fluent-bit:2.2.0
+        ports:
+        - containerPort: 2020
+          name: metrics
+        env:
+        - name: FLUENT_CONF
+          value: fluent-bit.conf
+        - name: FLUENT_OPT
+          value: ""
+        resources:
+          limits:
+            memory: 200Mi
+            cpu: 200m
+          requests:
+            memory: 100Mi
+            cpu: 100m
+        volumeMounts:
+        - name: config
+          mountPath: /fluent-bit/etc/
+        - name: varlog
+          mountPath: /var/log
+          readOnly: true
+        - name: varlibdockercontainers
+          mountPath: /var/lib/docker/containers
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: fluent-bit-config
+      - name: varlog
+        hostPath:
+          path: /var/log
+      - name: varlibdockercontainers
+        hostPath:
+          path: /var/lib/docker/containers
+      tolerations:
+      - key: node-role.kubernetes.io/master
+        operator: Exists
+        effect: NoSchedule
+
+---
+# Fluent Bit configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: fluent-bit-config
+    app.kubernetes.io/component: config
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Log_Level     info
+        Daemon        off
+        HTTP_Server   On
+        HTTP_Listen   0.0.0.0
+        HTTP_Port     2020
+        Health_Check  On
+
+    [INPUT]
+        Name              tail
+        Tag               kube.*
+        Path              /var/log/containers/*_rag-agent-v2_*.log
+        Parser            docker
+        DB                /var/log/flb_kube.db
+        Mem_Buf_Limit     50MB
+        Skip_Long_Lines   On
+        Refresh_Interval  10
+
+    [FILTER]
+        Name                kubernetes
+        Match               kube.*
+        Kube_URL            https://kubernetes.default.svc:443
+        Kube_CA_File        /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        Kube_Token_File     /var/run/secrets/kubernetes.io/serviceaccount/token
+        Merge_Log           On
+        K8S-Logging.Parser  On
+        K8S-Logging.Exclude Off
+
+    [FILTER]
+        Name                  parser
+        Match                 kube.*
+        Key_Name              log
+        Parser                json
+        Reserve_Data          True
+        Preserve_Key          True
+
+    [OUTPUT]
+        Name                 forward
+        Match                *
+        Host                 fluentd.logging.svc.cluster.local
+        Port                 24224
+        Shared_Key           secret
+
+  parsers.conf: |
+    [PARSER]
+        Name        docker
+        Format      json
+        Time_Key    time
+        Time_Format %Y-%m-%dT%H:%M:%S.%L
+        Time_Keep   On
+
+    [PARSER]
+        Name        json
+        Format      json
+        Time_Key    timestamp
+        Time_Format %Y-%m-%dT%H:%M:%S.%L
+        Time_Keep   On
+
+---
+# ServiceAccount for Fluent Bit
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fluent-bit
+  namespace: rag-agent-v2
+
+---
+# ClusterRole for Fluent Bit
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fluent-bit-read
+rules:
+- apiGroups: [""]
+  resources:
+  - namespaces
+  - pods
+  verbs: ["get", "list", "watch"]
+
+---
+# ClusterRoleBinding for Fluent Bit
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fluent-bit-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fluent-bit-read
+subjects:
+- kind: ServiceAccount
+  name: fluent-bit
+  namespace: rag-agent-v2

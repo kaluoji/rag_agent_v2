@@ -1,0 +1,300 @@
+# RBAC (Role-Based Access Control) for RAG Agent v2
+
+---
+# ServiceAccount for backend
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rag-agent-backend
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-backend
+    app.kubernetes.io/component: serviceaccount
+    app.kubernetes.io/part-of: rag-agent-v2
+automountServiceAccountToken: true
+
+---
+# ServiceAccount for frontend
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rag-agent-frontend
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-frontend
+    app.kubernetes.io/component: serviceaccount
+    app.kubernetes.io/part-of: rag-agent-v2
+automountServiceAccountToken: false
+
+---
+# ServiceAccount for nginx
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rag-agent-nginx
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-nginx
+    app.kubernetes.io/component: serviceaccount
+    app.kubernetes.io/part-of: rag-agent-v2
+automountServiceAccountToken: false
+
+---
+# ServiceAccount for backup operations
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: volume-backup-sa
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: volume-backup
+    app.kubernetes.io/component: serviceaccount
+    app.kubernetes.io/part-of: rag-agent-v2
+
+---
+# ClusterRole for volume backup operations
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: volume-backup-role
+  labels:
+    app.kubernetes.io/name: volume-backup
+    app.kubernetes.io/component: clusterrole
+rules:
+- apiGroups: ["snapshot.storage.k8s.io"]
+  resources: ["volumesnapshots"]
+  verbs: ["create", "delete", "get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["get", "list"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create"]
+
+---
+# ClusterRoleBinding for volume backup
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: volume-backup-binding
+  labels:
+    app.kubernetes.io/name: volume-backup
+    app.kubernetes.io/component: clusterrolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: volume-backup-role
+subjects:
+- kind: ServiceAccount
+  name: volume-backup-sa
+  namespace: rag-agent-v2
+
+---
+# Role for application-specific operations in the namespace
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: rag-agent-app-role
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-app
+    app.kubernetes.io/component: role
+rules:
+- apiGroups: [""]
+  resources: ["configmaps", "secrets"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["events"]
+  verbs: ["create"]
+- apiGroups: ["apps"]
+  resources: ["deployments", "replicasets"]
+  verbs: ["get", "list", "watch"]
+
+---
+# RoleBinding for backend application
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: rag-agent-backend-binding
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-backend
+    app.kubernetes.io/component: rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rag-agent-app-role
+subjects:
+- kind: ServiceAccount
+  name: rag-agent-backend
+  namespace: rag-agent-v2
+
+---
+# Security Context Constraints (if using OpenShift)
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: rag-agent-scc
+  labels:
+    app.kubernetes.io/name: rag-agent
+    app.kubernetes.io/component: security-context-constraints
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegedContainer: false
+allowedCapabilities: []
+defaultAddCapabilities: []
+requiredDropCapabilities:
+- ALL
+allowedFlexVolumes: []
+fsGroup:
+  type: MustRunAs
+  ranges:
+  - min: 1000
+    max: 65535
+readOnlyRootFilesystem: true
+runAsUser:
+  type: MustRunAs
+  uid: 1000
+seLinuxContext:
+  type: MustRunAs
+supplementalGroups:
+  type: MustRunAs
+  ranges:
+  - min: 1000
+    max: 65535
+volumes:
+- configMap
+- downwardAPI
+- emptyDir
+- persistentVolumeClaim
+- projected
+- secret
+users:
+- system:serviceaccount:rag-agent-v2:rag-agent-backend
+- system:serviceaccount:rag-agent-v2:rag-agent-frontend
+- system:serviceaccount:rag-agent-v2:rag-agent-nginx
+
+---
+# Pod Security Policy (deprecated in K8s 1.25+, use Pod Security Standards instead)
+apiVersion: policy/v1beta1
+kind: PodSecurityPolicy
+metadata:
+  name: rag-agent-psp
+  labels:
+    app.kubernetes.io/name: rag-agent
+    app.kubernetes.io/component: pod-security-policy
+spec:
+  privileged: false
+  allowPrivilegeEscalation: false
+  requiredDropCapabilities:
+  - ALL
+  volumes:
+  - 'configMap'
+  - 'emptyDir'
+  - 'projected'
+  - 'secret'
+  - 'downwardAPI'
+  - 'persistentVolumeClaim'
+  runAsUser:
+    rule: 'MustRunAsNonRoot'
+  seLinux:
+    rule: 'RunAsAny'
+  fsGroup:
+    rule: 'RunAsAny'
+  readOnlyRootFilesystem: true
+
+---
+# ClusterRole for Pod Security Policy
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rag-agent-psp-role
+  labels:
+    app.kubernetes.io/name: rag-agent
+    app.kubernetes.io/component: psp-clusterrole
+rules:
+- apiGroups: ['policy']
+  resources: ['podsecuritypolicies']
+  verbs: ['use']
+  resourceNames: ['rag-agent-psp']
+
+---
+# ClusterRoleBinding for Pod Security Policy
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rag-agent-psp-binding
+  labels:
+    app.kubernetes.io/name: rag-agent
+    app.kubernetes.io/component: psp-clusterrolebinding
+roleRef:
+  kind: ClusterRole
+  name: rag-agent-psp-role
+  apiGroup: rbac.authorization.k8s.io
+subjects:
+- kind: ServiceAccount
+  name: rag-agent-backend
+  namespace: rag-agent-v2
+- kind: ServiceAccount
+  name: rag-agent-frontend
+  namespace: rag-agent-v2
+- kind: ServiceAccount
+  name: rag-agent-nginx
+  namespace: rag-agent-v2
+
+---
+# Service Account for Prometheus monitoring
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rag-agent-monitoring
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-monitoring
+    app.kubernetes.io/component: serviceaccount
+
+---
+# ClusterRole for monitoring
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: rag-agent-monitoring-role
+  labels:
+    app.kubernetes.io/name: rag-agent-monitoring
+    app.kubernetes.io/component: clusterrole
+rules:
+- apiGroups: [""]
+  resources: ["nodes", "nodes/proxy", "services", "endpoints", "pods", "ingresses", "configmaps"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["extensions", "networking.k8s.io"]
+  resources: ["ingresses", "ingresses/status"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get"]
+- nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+  verbs: ["get"]
+
+---
+# ClusterRoleBinding for monitoring
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: rag-agent-monitoring-binding
+  labels:
+    app.kubernetes.io/name: rag-agent-monitoring
+    app.kubernetes.io/component: clusterrolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: rag-agent-monitoring-role
+subjects:
+- kind: ServiceAccount
+  name: rag-agent-monitoring
+  namespace: rag-agent-v2

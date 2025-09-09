@@ -1,0 +1,243 @@
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: rag-agent-backend-hpa
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-backend-hpa
+    app.kubernetes.io/component: autoscaling
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: rag-agent-backend
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+  # CPU-based scaling
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  # Memory-based scaling
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  # Custom metrics (requires metrics server and custom metrics API)
+  - type: Pods
+    pods:
+      metric:
+        name: http_requests_per_second
+      target:
+        type: AverageValue
+        averageValue: "100"
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 100
+        periodSeconds: 15
+      - type: Pods
+        value: 4
+        periodSeconds: 15
+      selectPolicy: Max
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 50
+        periodSeconds: 60
+      - type: Pods
+        value: 2
+        periodSeconds: 60
+      selectPolicy: Min
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: rag-agent-frontend-hpa
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-frontend-hpa
+    app.kubernetes.io/component: autoscaling
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: rag-agent-frontend
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 60
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 70
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 50
+        periodSeconds: 15
+      - type: Pods
+        value: 2
+        periodSeconds: 15
+      selectPolicy: Max
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 25
+        periodSeconds: 60
+      - type: Pods
+        value: 1
+        periodSeconds: 60
+      selectPolicy: Min
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: rag-agent-nginx-hpa
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-nginx-hpa
+    app.kubernetes.io/component: autoscaling
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: rag-agent-nginx
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 50
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 60
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 50
+        periodSeconds: 15
+      - type: Pods
+        value: 2
+        periodSeconds: 15
+      selectPolicy: Max
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 25
+        periodSeconds: 60
+      - type: Pods
+        value: 1
+        periodSeconds: 60
+      selectPolicy: Min
+---
+# Vertical Pod Autoscaler (VPA) for backend - requires VPA controller
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata:
+  name: rag-agent-backend-vpa
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-backend-vpa
+    app.kubernetes.io/component: autoscaling
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  targetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: rag-agent-backend
+  updatePolicy:
+    updateMode: "Auto"
+  resourcePolicy:
+    containerPolicies:
+    - containerName: backend
+      maxAllowed:
+        cpu: "2"
+        memory: "4Gi"
+      minAllowed:
+        cpu: "100m"
+        memory: "256Mi"
+      controlledResources:
+      - cpu
+      - memory
+    - containerName: migrate-database
+      mode: "Off"  # Don't autoscale init container
+---
+# Pod Disruption Budget for backend
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rag-agent-backend-pdb
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-backend-pdb
+    app.kubernetes.io/component: disruption-budget
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-backend
+      app.kubernetes.io/component: backend
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rag-agent-frontend-pdb
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-frontend-pdb
+    app.kubernetes.io/component: disruption-budget
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-frontend
+      app.kubernetes.io/component: frontend
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rag-agent-nginx-pdb
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: rag-agent-nginx-pdb
+    app.kubernetes.io/component: disruption-budget
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-nginx
+      app.kubernetes.io/component: nginx
