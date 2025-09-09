@@ -54,19 +54,63 @@ jobs:
       run: |
         echo "Running pre-deployment checks..."
         
-        # Check if required secrets are set (you'll need to add these to your repo)
-        required_secrets=("DEPLOY_SSH_KEY" "DEPLOY_HOST" "DOCKER_REGISTRY_TOKEN")
-        missing_secrets=()
+        # Determine environment for secret validation
+        ENVIRONMENT="${{ steps.env.outputs.environment }}"
+        echo "Validating secrets for environment: $ENVIRONMENT"
         
-        # In a real scenario, you'd check if secrets exist
-        # For now, we'll assume they're set if in production
+        # Function to check if secret is set
+        check_secret() {
+          local secret_name=$1
+          local secret_value=$2
+          if [[ -z "$secret_value" || "$secret_value" == "null" ]]; then
+            echo "❌ Required secret $secret_name is not set"
+            return 1
+          else
+            echo "✅ Secret $secret_name is configured"
+            return 0
+          fi
+        }
         
-        # Check if this is a force deploy or if tests passed
+        # Initialize validation status
+        VALIDATION_FAILED=false
+        
+        # Common secrets validation
+        check_secret "GITHUB_TOKEN" "${{ secrets.GITHUB_TOKEN }}" || VALIDATION_FAILED=true
+        
+        # Environment-specific secret validation
+        if [[ "$ENVIRONMENT" == "staging" ]]; then
+          check_secret "STAGING_SECRET_KEY" "${{ secrets.STAGING_SECRET_KEY }}" || VALIDATION_FAILED=true
+          check_secret "STAGING_OPENAI_API_KEY" "${{ secrets.STAGING_OPENAI_API_KEY }}" || VALIDATION_FAILED=true
+          check_secret "STAGING_SUPABASE_URL" "${{ secrets.STAGING_SUPABASE_URL }}" || VALIDATION_FAILED=true
+          check_secret "STAGING_SUPABASE_KEY" "${{ secrets.STAGING_SUPABASE_KEY }}" || VALIDATION_FAILED=true
+        elif [[ "$ENVIRONMENT" == "production" ]]; then
+          check_secret "PRODUCTION_SECRET_KEY" "${{ secrets.PRODUCTION_SECRET_KEY }}" || VALIDATION_FAILED=true
+          check_secret "PRODUCTION_OPENAI_API_KEY" "${{ secrets.PRODUCTION_OPENAI_API_KEY }}" || VALIDATION_FAILED=true
+          check_secret "PRODUCTION_SUPABASE_URL" "${{ secrets.PRODUCTION_SUPABASE_URL }}" || VALIDATION_FAILED=true
+          check_secret "PRODUCTION_SUPABASE_KEY" "${{ secrets.PRODUCTION_SUPABASE_KEY }}" || VALIDATION_FAILED=true
+        fi
+        
+        # Optional secrets (warn if missing)
+        if [[ -z "${{ secrets.SLACK_WEBHOOK_URL }}" ]]; then
+          echo "⚠️  Optional secret SLACK_WEBHOOK_URL not set - notifications disabled"
+        fi
+        
+        if [[ -z "${{ secrets.REDIS_PASSWORD }}" ]]; then
+          echo "⚠️  Redis password not set - using default configuration"
+        fi
+        
+        # Check deployment infrastructure readiness
+        echo "Checking deployment infrastructure readiness..."
+        
+        # Check if this is a force deploy or if validation passed
         if [[ "${{ github.event.inputs.force_deploy }}" == "true" ]]; then
-          echo "⚠️  Force deployment requested - skipping test validation"
+          echo "⚠️  Force deployment requested - skipping validation failures"
           echo "should_deploy=true" >> $GITHUB_OUTPUT
+        elif [[ "$VALIDATION_FAILED" == "true" ]]; then
+          echo "❌ Secret validation failed - deployment blocked"
+          echo "should_deploy=false" >> $GITHUB_OUTPUT
+          exit 1
         else
-          # In a real scenario, check the status of required workflows
           echo "✅ All pre-deployment checks passed"
           echo "should_deploy=true" >> $GITHUB_OUTPUT
         fi
@@ -99,7 +143,12 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
         
     - name: 🚀 Deploy with Docker Compose (Remote)
+      timeout-minutes: 30
       run: |
+        set -euo pipefail
+        
+        echo "Starting deployment to staging environment..."
+        
         # Create deployment package
         cat > docker-compose.staging.yml << 'EOF'
         version: '3.8'
@@ -109,12 +158,13 @@ jobs:
             image: ${{ env.REGISTRY }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }}
             environment:
               - ENVIRONMENT=staging
-              - SECRET_KEY=${{ secrets.STAGING_SECRET_KEY }}
-              - OPENAI_API_KEY=${{ secrets.STAGING_OPENAI_API_KEY }}
-              - SUPABASE_URL=${{ secrets.STAGING_SUPABASE_URL }}
-              - SUPABASE_KEY=${{ secrets.STAGING_SUPABASE_KEY }}
-              - SUPABASE_SERVICE_KEY=${{ secrets.STAGING_SUPABASE_SERVICE_KEY }}
+              - SECRET_KEY=${{ secrets.STAGING_SECRET_KEY || secrets.SECRET_KEY }}
+              - OPENAI_API_KEY=${{ secrets.STAGING_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
+              - SUPABASE_URL=${{ secrets.STAGING_SUPABASE_URL || secrets.SUPABASE_URL }}
+              - SUPABASE_KEY=${{ secrets.STAGING_SUPABASE_KEY || secrets.SUPABASE_KEY }}
+              - SUPABASE_SERVICE_KEY=${{ secrets.STAGING_SUPABASE_SERVICE_KEY || secrets.SUPABASE_SERVICE_KEY }}
               - REDIS_URL=redis://redis:6379
+              - REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
             depends_on:
               - redis
             networks:
@@ -182,20 +232,52 @@ jobs:
         # This would typically use SSH to deploy to your server
         
     - name: 🧪 Run deployment tests
+      timeout-minutes: 15
       run: |
+        set -euo pipefail
+        
+        echo "Running post-deployment validation tests..."
+        
+        # Function to test endpoint with retries
+        test_endpoint() {
+          local url=$1
+          local max_retries=${2:-5}
+          local retry_count=0
+          
+          while [ $retry_count -lt $max_retries ]; do
+            echo "Testing $url (attempt $((retry_count + 1))/$max_retries)..."
+            
+            if curl -f -s --max-time 10 "$url" > /dev/null; then
+              echo "✅ $url is responding"
+              return 0
+            fi
+            
+            retry_count=$((retry_count + 1))
+            if [ $retry_count -eq $max_retries ]; then
+              echo "❌ $url failed after $max_retries attempts"
+              return 1
+            fi
+            
+            echo "Retrying in 5 seconds..."
+            sleep 5
+          done
+        }
+        
         # Wait for services to be healthy
         echo "Waiting for services to be ready..."
+        sleep 30
         
-        # In a real deployment, you'd test the actual staging environment
-        # For example:
-        # curl -f https://staging.yourapp.com/health
-        # curl -f https://staging.yourapp.com/api/health
+        # Test health endpoints (example URLs - replace with actual staging URLs)
+        test_endpoint "https://staging.yourapp.com/health" 10
+        test_endpoint "https://staging.yourapp.com/api/health" 10
         
+        echo "✅ All deployment tests passed"
         echo "✅ Staging deployment successful"
+      continue-on-error: false
         
     - name: 📢 Notify deployment success
       uses: 8398a7/action-slack@v3
-      if: success() && env.SLACK_WEBHOOK_URL
+      if: success() && secrets.SLACK_WEBHOOK_URL != ''
       with:
         status: success
         text: "🚀 Staging deployment successful for commit ${{ github.sha }}"
@@ -244,12 +326,13 @@ jobs:
             image: ${{ env.REGISTRY }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }}
             environment:
               - ENVIRONMENT=production
-              - SECRET_KEY=${{ secrets.PRODUCTION_SECRET_KEY }}
-              - OPENAI_API_KEY=${{ secrets.PRODUCTION_OPENAI_API_KEY }}
-              - SUPABASE_URL=${{ secrets.PRODUCTION_SUPABASE_URL }}
-              - SUPABASE_KEY=${{ secrets.PRODUCTION_SUPABASE_KEY }}
-              - SUPABASE_SERVICE_KEY=${{ secrets.PRODUCTION_SUPABASE_SERVICE_KEY }}
+              - SECRET_KEY=${{ secrets.PRODUCTION_SECRET_KEY || secrets.SECRET_KEY }}
+              - OPENAI_API_KEY=${{ secrets.PRODUCTION_OPENAI_API_KEY || secrets.OPENAI_API_KEY }}
+              - SUPABASE_URL=${{ secrets.PRODUCTION_SUPABASE_URL || secrets.SUPABASE_URL }}
+              - SUPABASE_KEY=${{ secrets.PRODUCTION_SUPABASE_KEY || secrets.SUPABASE_KEY }}
+              - SUPABASE_SERVICE_KEY=${{ secrets.PRODUCTION_SUPABASE_SERVICE_KEY || secrets.SUPABASE_SERVICE_KEY }}
               - REDIS_URL=redis://redis:6379
+              - REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
             deploy:
               replicas: 3
               update_config:
@@ -357,7 +440,7 @@ jobs:
         
     - name: 📢 Notify deployment success
       uses: 8398a7/action-slack@v3
-      if: success() && env.SLACK_WEBHOOK_URL
+      if: success() && secrets.SLACK_WEBHOOK_URL != ''
       with:
         status: success
         text: "🎉 Production deployment successful! Version ${{ github.sha }} is now live."
@@ -402,7 +485,7 @@ jobs:
         
     - name: 📢 Notify rollback
       uses: 8398a7/action-slack@v3
-      if: env.SLACK_WEBHOOK_URL
+      if: secrets.SLACK_WEBHOOK_URL != ''
       with:
         status: warning
         text: "⚠️ Emergency rollback executed for production"

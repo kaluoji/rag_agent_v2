@@ -37,10 +37,15 @@ jobs:
     - name: 📦 Cache pip dependencies
       uses: actions/cache@v4
       with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        path: |
+          ~/.cache/pip
+          backend/.pytest_cache
+          backend/htmlcov
+        key: ${{ runner.os }}-backend-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt') }}-${{ hashFiles('backend/**/*.py') }}
         restore-keys: |
-          ${{ runner.os }}-pip-
+          ${{ runner.os }}-backend-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt') }}-
+          ${{ runner.os }}-backend-${{ env.PYTHON_VERSION }}-
+          ${{ runner.os }}-backend-
           
     - name: 🔧 Install dependencies
       run: |
@@ -105,13 +110,19 @@ jobs:
       with:
         python-version: ${{ matrix.python-version }}
         
-    - name: 📦 Cache pip dependencies
+    - name: 📦 Cache pip dependencies and test artifacts
       uses: actions/cache@v4
       with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-py${{ matrix.python-version }}-pip-${{ hashFiles('**/requirements.txt') }}
+        path: |
+          ~/.cache/pip
+          backend/.pytest_cache
+          backend/.coverage
+          backend/htmlcov
+        key: ${{ runner.os }}-test-py${{ matrix.python-version }}-${{ hashFiles('backend/requirements.txt') }}-${{ github.sha }}
         restore-keys: |
-          ${{ runner.os }}-py${{ matrix.python-version }}-pip-
+          ${{ runner.os }}-test-py${{ matrix.python-version }}-${{ hashFiles('backend/requirements.txt') }}-
+          ${{ runner.os }}-test-py${{ matrix.python-version }}-
+          ${{ runner.os }}-backend-${{ matrix.python-version }}-
           
     - name: 🔧 Install dependencies
       run: |
@@ -142,6 +153,21 @@ jobs:
         flags: backend
         name: backend-coverage
         fail_ci_if_error: false
+        verbose: true
+      continue-on-error: true
+      timeout-minutes: 5
+      
+    - name: 🔄 Retry coverage upload on failure
+      if: failure() && steps.upload-coverage.conclusion == 'failure'
+      uses: codecov/codecov-action@v4
+      with:
+        file: ./backend/coverage.xml
+        flags: backend
+        name: backend-coverage-retry
+        fail_ci_if_error: false
+        verbose: true
+      continue-on-error: true
+      timeout-minutes: 10
         
     - name: 📈 Upload test results
       uses: actions/upload-artifact@v4
@@ -203,10 +229,53 @@ jobs:
         
     - name: 🧪 Test Docker image
       run: |
-        docker run --rm -d --name test-container -p 8000:8000 rag-agent-backend:test
-        sleep 10
-        curl -f http://localhost:8000/health || exit 1
+        set -e
+        
+        # Start container with retry mechanism
+        MAX_RETRIES=3
+        RETRY_COUNT=0
+        
+        while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+          echo "Starting container (attempt $((RETRY_COUNT + 1))/$MAX_RETRIES)..."
+          
+          if docker run --rm -d --name test-container -p 8000:8000 \
+            --health-cmd="curl -f http://localhost:8000/health || exit 1" \
+            --health-interval=5s --health-timeout=3s --health-retries=3 \
+            rag-agent-backend:test; then
+            break
+          fi
+          
+          RETRY_COUNT=$((RETRY_COUNT + 1))
+          if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
+            echo "Failed to start container after $MAX_RETRIES attempts"
+            exit 1
+          fi
+          
+          echo "Retrying in 5 seconds..."
+          sleep 5
+        done
+        
+        # Wait for healthy status with timeout
+        echo "Waiting for container to be healthy..."
+        timeout 60 bash -c 'while [[ "$(docker inspect --format="{{.State.Health.Status}}" test-container 2>/dev/null)" != "healthy" ]]; do sleep 2; done' || {
+          echo "Container failed to become healthy"
+          docker logs test-container
+          docker stop test-container
+          exit 1
+        }
+        
+        # Test the health endpoint
+        curl -f http://localhost:8000/health || {
+          echo "Health check failed"
+          docker logs test-container
+          docker stop test-container
+          exit 1
+        }
+        
+        # Cleanup
         docker stop test-container
+        echo "Docker image test completed successfully"
+      timeout-minutes: 10
 
   # Job 5: Performance Tests
   performance-test:

@@ -75,107 +75,21 @@ query-filters:
   - exclude:
       id: py/similar-function
       
-# Language-specific configurations
-languages:
-  python:
-    # Python-specific settings
-    queries:
-      - uses: security-extended
-      - uses: security-and-quality
-    
-    # Custom Python configuration
-    extractor:
-      python:
-        setup: |
-          # Install dependencies for better analysis
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          
-    # Source root for Python analysis
-    source-root: "backend"
-    
-  javascript:
-    # JavaScript/TypeScript specific settings  
-    queries:
-      - uses: security-extended
-      - uses: security-and-quality
-      
-    # Custom JavaScript configuration
-    extractor:
-      javascript:
-        typescript: true
-        jsx: true
-        
-    # Source root for JavaScript analysis
-    source-root: "frontend"
+# Note: Language-specific configurations are not supported in this format
+# Individual language settings should be configured through GitHub's UI
+# or through separate configuration files
 
-# External data sources
-external-data:
-  # Custom threat modeling data
-  - name: security-advisories
-    url: "https://github.com/advisories"
-    
-  # Custom vulnerability database
-  - name: custom-vulnerabilities
-    source: local
-    path: ".github/security/vulnerabilities.json"
+# Note: External data sources are managed by GitHub and cannot be customized
+# in configuration files. Use GitHub's security advisory database instead.
 
-# Analysis configuration
-analysis:
-  # Timeout for analysis (in seconds)
-  timeout: 3600
-  
-  # Memory limit (in MB)  
-  memory-limit: 4096
-  
-  # Number of threads to use
-  threads: 0 # Use all available threads
-  
-  # Verbose output
-  verbose: false
-  
-  # Debug mode
-  debug: false
+# Note: Analysis configuration options are managed by GitHub Actions
+# and cannot be customized in configuration files
 
-# Sarif output configuration
-sarif:
-  # Add query help text
-  add-query-help: true
-  
-  # Add snippets to results
-  add-snippets: true
-  
-  # Category for results
-  category: "codeql"
+# Note: SARIF output configuration is handled by the CodeQL action
+# These settings should be configured in the workflow file
 
-# Custom rules and patterns
-rules:
-  # High severity issues that should fail CI
-  fail-on:
-    - "Critical"
-    - "High"
-    
-  # Issues to warn about but not fail CI
-  warn-on:
-    - "Medium"
-    - "Low"
+# Note: Custom rules and failure conditions should be configured
+# in the GitHub Actions workflow file using the CodeQL action parameters
 
-# Integration settings
-integrations:
-  # GitHub integration
-  github:
-    # Upload SARIF results
-    upload-sarif: true
-    
-    # Create GitHub security advisories for critical issues
-    create-advisories: false
-    
-    # Add comments to PRs
-    pr-comments: true
-    
-  # External tools integration
-  tools:
-    # Integrate with other SAST tools
-    sonarqube: false
-    semgrep: true
-    bandit: true
+# Note: Integration settings are handled by the GitHub Actions workflow
+# Configure integrations in the security-scan.yml workflow file

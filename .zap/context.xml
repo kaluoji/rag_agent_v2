@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- ZAP Context Configuration for RAG Agent v2 -->
+<configuration>
+  <context>
+    <name>RAG-Agent-API</name>
+    <desc>Security context for RAG Agent v2 API testing</desc>
+    <inscope>true</inscope>
+    <incregexes>
+      <!-- Include API endpoints -->
+      <include>http://localhost:8000/api/.*</include>
+      <include>http://localhost:8000/auth/.*</include>
+      <include>http://localhost:8000/docs.*</include>
+      <include>http://localhost:8000/health.*</include>
+      <include>http://localhost:8000/rag/.*</include>
+      <include>http://localhost:8000/chat/.*</include>
+    </incregexes>
+    <excregexes>
+      <!-- Exclude static assets and non-security relevant endpoints -->
+      <exclude>.*\.css</exclude>
+      <exclude>.*\.js</exclude>
+      <exclude>.*\.png</exclude>
+      <exclude>.*\.jpg</exclude>
+      <exclude>.*\.jpeg</exclude>
+      <exclude>.*\.gif</exclude>
+      <exclude>.*\.ico</exclude>
+      <exclude>.*\.woff</exclude>
+      <exclude>.*\.woff2</exclude>
+      <exclude>.*\.ttf</exclude>
+      <exclude>.*\.svg</exclude>
+      <!-- Exclude WebSocket connections -->
+      <exclude>.*ws://.*</exclude>
+      <exclude>.*wss://.*</exclude>
+      <!-- Exclude development/debugging endpoints -->
+      <exclude>.*/debug/.*</exclude>
+      <exclude>.*/test/.*</exclude>
+    </excregexes>
+    <tech>
+      <!-- Technology stack identification -->
+      <include>Db</include>
+      <include>Db.PostgreSQL</include>
+      <include>Db.Redis</include>
+      <include>Lang</include>
+      <include>Lang.Python</include>
+      <include>Lang.JavaScript</include>
+      <include>SCM</include>
+      <include>SCM.Git</include>
+      <include>WS</include>
+      <include>WS.FastAPI</include>
+      <include>OS</include>
+      <include>OS.Linux</include>
+      <include>OS.Windows</include>
+    </tech>
+    <urlparser>
+      <class>org.zaproxy.zap.model.StandardParameterParser</class>
+      <config>
+        <kvps>&amp;</kvps>
+        <kvs>=</kvs>
+        <struct></struct>
+      </config>
+    </urlparser>
+    <postparser>
+      <class>org.zaproxy.zap.model.StandardParameterParser</class>
+      <config>
+        <kvps>&amp;</kvps>
+        <kvs>=</kvs>
+        <struct></struct>
+      </config>
+    </postparser>
+    
+    <!-- Authentication Configuration -->
+    <authentication>
+      <type>1</type> <!-- Form-based authentication -->
+      <strategy>EACH_RESP</strategy>
+      <pollurl></pollurl>
+      <polldata></polldata>
+      <pollheaders></pollheaders>
+      <pollfreq>60</pollfreq>
+      <pollunits>REQUESTS</pollunits>
+      <verification>
+        <method>RESPONSE</method>
+        <pollurl>http://localhost:8000/auth/me</pollurl>
+        <polldata></polldata>
+        <pollheaders></pollheaders>
+        <pollfreq>60</pollfreq>
+        <pollunits>REQUESTS</pollunits>
+        <loggedinregex>\Q200\E</loggedinregex>
+        <loggedoutregex>\Q401\E|\Q403\E</loggedoutregex>
+      </verification>
+      <!-- Login form configuration -->
+      <form>
+        <loginurl>http://localhost:8000/auth/login</loginurl>
+        <loginbody>username={%username%}&amp;password={%password%}</loginbody>
+        <loginpageurl>http://localhost:8000/auth/login</loginpageurl>
+      </form>
+      <!-- Manual authentication for API testing -->
+      <manual>
+        <loginurl>http://localhost:8000/auth/login</loginurl>
+        <loginbody>{"username": "{%username%}", "password": "{%password%}"}</loginbody>
+        <loginpageurl>http://localhost:8000/auth/login</loginpageurl>
+        <realm></realm>
+      </manual>
+    </authentication>
+    
+    <!-- Session Management -->
+    <sessionManagement>
+      <type>1</type> <!-- Cookie-based session management -->
+      <cookies>
+        <session_token>access_token</session_token>
+      </cookies>
+    </sessionManagement>
+    
+    <!-- Users for testing -->
+    <users>
+      <user>
+        <name>test-user</name>
+        <credentials>
+          <credential>
+            <username>test@example.com</username>
+            <password>testpassword123</password>
+          </credential>
+        </credentials>
+        <enabled>true</enabled>
+      </user>
+      <user>
+        <name>admin-user</name>
+        <credentials>
+          <credential>
+            <username>admin@example.com</username>
+            <password>adminpassword123</password>
+          </credential>
+        </credentials>
+        <enabled>true</enabled>
+      </user>
+    </users>
+    
+    <!-- Force User settings -->
+    <forcedUser>
+      <enabled>false</enabled>
+      <user>test-user</user>
+    </forcedUser>
+  </context>
+  
+  <!-- Additional Security Testing Configuration -->
+  <spider>
+    <maxdepth>5</maxdepth>
+    <maxchildren>10</maxchildren>
+    <maxduration>10</maxduration>
+    <acceptcookies>true</acceptcookies>
+    <handleparameters>USE_ALL</handleparameters>
+    <parsecomments>true</parsecomments>
+    <parserobots>true</parserobots>
+    <parsesitemap>true</parsesitemap>
+    <parsesvn>false</parsesvn>
+    <parsegit>false</parsegit>
+    <postform>true</postform>
+    <processform>true</processform>
+    <requestwait>200</requestwait>
+    <sendrefererheader>true</sendrefererheader>
+  </spider>
+  
+  <!-- Active scan configuration -->
+  <ascan>
+    <policy>Default Policy</policy>
+    <delayinms>0</delayinms>
+    <threadsperhost>2</threadsperhost>
+    <hostperScan>2</hostperScan>
+    <alertthreshold>MEDIUM</alertthreshold>
+    <attackstrength>MEDIUM</attackstrength>
+    <inScopeOnly>true</inScopeOnly>
+    <scanHeadersAllRequests>true</scanHeadersAllRequests>
+  </ascan>
+  
+  <!-- Custom HTTP headers for testing -->
+  <replacer>
+    <rules>
+      <rule>
+        <description>Add API Version Header</description>
+        <enabled>true</enabled>
+        <matchtype>REQUEST_HEADER</matchtype>
+        <matchregex>.*</matchregex>
+        <matchstring></matchstring>
+        <replacement>Accept: application/json</replacement>
+        <initiators>1</initiators>
+      </rule>
+      <rule>
+        <description>Add Content-Type for JSON</description>
+        <enabled>true</enabled>
+        <matchtype>REQUEST_HEADER</matchtype>
+        <matchregex>.*POST.*|.*PUT.*|.*PATCH.*</matchregex>
+        <matchstring></matchstring>
+        <replacement>Content-Type: application/json</replacement>
+        <initiators>1</initiators>
+      </rule>
+    </rules>
+  </replacer>
+</configuration>

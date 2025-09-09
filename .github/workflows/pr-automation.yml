@@ -75,50 +75,104 @@ jobs:
       uses: actions/github-script@v7
       with:
         script: |
-          const { analyze } = require('./scripts/pr-analyzer');
-          
-          const labels = [];
-          const outputs = ${{ toJSON(steps.analyze.outputs) }};
-          
-          // Size labels
-          labels.push(`size:${outputs.pr_size}`);
-          
-          // Component labels
-          if (outputs.backend_changes > 0) labels.push('backend');
-          if (outputs.frontend_changes > 0) labels.push('frontend');
-          if (outputs.docs_changes > 0) labels.push('documentation');
-          if (outputs.test_changes > 0) labels.push('tests');
-          if (outputs.config_changes > 0) labels.push('configuration');
-          
-          // Type detection based on PR title and description
-          const title = context.payload.pull_request.title.toLowerCase();
-          const body = context.payload.pull_request.body || '';
-          
-          if (title.includes('feat') || title.includes('feature')) labels.push('enhancement');
-          if (title.includes('fix') || title.includes('bug')) labels.push('bug');
-          if (title.includes('refactor')) labels.push('refactoring');
-          if (title.includes('docs')) labels.push('documentation');
-          if (title.includes('test')) labels.push('tests');
-          if (title.includes('breaking')) labels.push('breaking-change');
-          if (title.includes('security')) labels.push('security');
-          if (title.includes('deps') || title.includes('dependency')) labels.push('dependencies');
-          
-          // Add priority based on keywords
-          if (title.includes('urgent') || title.includes('critical') || body.includes('URGENT')) {
-            labels.push('priority:high');
-          } else if (title.includes('minor') || body.includes('nice to have')) {
-            labels.push('priority:low');
-          } else {
-            labels.push('priority:medium');
+          try {
+            const { analyze } = require('./scripts/pr-analyzer');
+            
+            // Get outputs with fallback values
+            const outputs = ${{ toJSON(steps.analyze.outputs) }} || {};
+            
+            // Use the pr-analyzer module for comprehensive analysis
+            const analysisResult = analyze(context, outputs);
+            
+            // Apply the labels determined by the analyzer
+            if (analysisResult.labels && analysisResult.labels.length > 0) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                labels: analysisResult.labels
+              });
+              
+              console.log(`Applied labels: ${analysisResult.labels.join(', ')}`);
+            }
+            
+            // Add analysis results as outputs for other jobs
+            core.setOutput('risk_level', analysisResult.riskLevel || 'low');
+            core.setOutput('complexity', analysisResult.complexity || 'simple');
+            core.setOutput('requires_security_review', analysisResult.requiresSecurityReview || false);
+            core.setOutput('has_breaking_changes', analysisResult.hasBreakingChanges || false);
+            
+            // Post recommendations as a comment if any exist
+            if (analysisResult.recommendations && analysisResult.recommendations.length > 0) {
+              const recommendationsText = analysisResult.recommendations
+                .map(rec => `- ${rec}`)
+                .join('\n');
+                
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body: `## 🤖 PR Analysis Recommendations\n\n${recommendationsText}`
+              });
+            }
+            
+          } catch (error) {
+            console.error('PR analysis failed:', error);
+            
+            // Fallback to basic labeling if analysis fails
+            const outputs = ${{ toJSON(steps.analyze.outputs) }} || {};
+            const labels = [];
+            
+            // Basic size label
+            if (outputs.pr_size) labels.push(`size:${outputs.pr_size}`);
+            
+            // Basic component labels
+            if (parseInt(outputs.backend_changes || 0) > 0) labels.push('backend');
+            if (parseInt(outputs.frontend_changes || 0) > 0) labels.push('frontend');
+            if (parseInt(outputs.docs_changes || 0) > 0) labels.push('documentation');
+            if (parseInt(outputs.test_changes || 0) > 0) labels.push('tests');
+            if (parseInt(outputs.config_changes || 0) > 0) labels.push('configuration');
+            
+            // Basic type detection
+            const title = context.payload.pull_request.title.toLowerCase();
+            const body = context.payload.pull_request.body || '';
+            
+            if (title.includes('feat') || title.includes('feature')) labels.push('enhancement');
+            if (title.includes('fix') || title.includes('bug')) labels.push('bug');
+            if (title.includes('refactor')) labels.push('refactoring');
+            if (title.includes('docs')) labels.push('documentation');
+            if (title.includes('test')) labels.push('tests');
+            if (title.includes('breaking')) labels.push('breaking-change');
+            if (title.includes('security')) labels.push('security');
+            if (title.includes('deps') || title.includes('dependency')) labels.push('dependencies');
+            
+            // Basic priority
+            if (title.includes('urgent') || title.includes('critical') || body.includes('URGENT')) {
+              labels.push('priority:high');
+            } else if (title.includes('minor') || body.includes('nice to have')) {
+              labels.push('priority:low');
+            } else {
+              labels.push('priority:medium');
+            }
+            
+            // Apply fallback labels
+            if (labels.length > 0) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                labels: labels
+              });
+            }
+            
+            // Add error label
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              labels: ['analysis-failed']
+            });
           }
-          
-          // Apply labels
-          await github.rest.issues.addLabels({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            issue_number: context.payload.pull_request.number,
-            labels: labels
-          });
           
     - name: 📝 Add PR size warning for large PRs
       uses: actions/github-script@v7
@@ -169,6 +223,28 @@ jobs:
           
           const changedFiles = `${{ steps.analyze.outputs.changed_files }}`.split('\n');
           const reviewers = new Set();
+          
+          // Get changed files from previous step or fetch directly
+          let changedFiles = [];
+          
+          try {
+            // Try to get from previous step output
+            const analyzeOutputs = ${{ toJSON(steps.analyze.outputs) }} || {};
+            if (analyzeOutputs.changed_files) {
+              changedFiles = analyzeOutputs.changed_files.split('\n').filter(f => f.trim());
+            } else {
+              // Fallback: fetch changed files directly
+              const { data: files } = await github.rest.pulls.listFiles({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.payload.pull_request.number
+              });
+              changedFiles = files.map(f => f.filename);
+            }
+          } catch (error) {
+            console.error('Failed to get changed files:', error);
+            changedFiles = [];
+          }
           
           // Assign based on changed files
           changedFiles.forEach(file => {

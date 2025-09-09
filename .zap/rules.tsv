@@ -1,0 +1,150 @@
+# ZAP Security Scanning Rules Configuration
+# Format: rule_id	threshold	action	description
+#
+# Thresholds: IGNORE, INFO, LOW, MEDIUM, HIGH, CRITICAL
+# Actions: IGNORE, WARN, FAIL
+#
+# Security Rules Configuration for RAG Agent v2
+
+# Authentication and Session Management
+10010	MEDIUM	WARN	Cookie No HttpOnly Flag
+10011	MEDIUM	WARN	Cookie Without Secure Flag
+10012	HIGH	FAIL	Password Autocomplete in Browser
+10015	MEDIUM	WARN	Incomplete or No Cache-control Header Set
+10016	LOW	WARN	Web Browser XSS Protection Not Enabled
+10017	LOW	WARN	Cross-Domain JavaScript Source File Inclusion
+10019	MEDIUM	WARN	Content-Type Header Missing
+10020	LOW	WARN	X-Frame-Options Header Scanner
+10021	MEDIUM	WARN	X-Content-Type-Options Header Missing
+10023	MEDIUM	WARN	Information Disclosure - Debug Error Messages
+10024	MEDIUM	WARN	Information Disclosure - Sensitive Information in URL
+10025	MEDIUM	WARN	Information Disclosure - Sensitive Information in HTTP Referrer Header
+10026	MEDIUM	WARN	HTTP Parameter Override
+10027	MEDIUM	WARN	Information Disclosure - Suspicious Comments
+10028	LOW	WARN	Open Redirect
+10029	MEDIUM	WARN	Cookie Poisoning
+10030	LOW	WARN	User Controllable Charset
+10031	LOW	WARN	User Controllable HTML Element Attribute (Potential XSS)
+10032	MEDIUM	WARN	Viewstate Scanner
+10033	LOW	WARN	Directory Browsing
+10034	LOW	WARN	Heartbleed OpenSSL Vulnerability (Indicative)
+10035	HIGH	FAIL	Strict-Transport-Security Header Scanner
+10036	MEDIUM	WARN	HTTP Server Response Header Scanner
+10037	MEDIUM	WARN	Server Leaks Information via "X-Powered-By" HTTP Response Header Field(s)
+10038	MEDIUM	WARN	Content Security Policy (CSP) Header Not Set
+10040	HIGH	FAIL	Secure Pages Include Mixed Content
+10041	HIGH	FAIL	HTTP to HTTPS Insecure Transition in Form Post
+10042	HIGH	FAIL	HTTPS to HTTP Insecure Transition in Form Post
+10043	MEDIUM	WARN	User Controllable JavaScript Event (XSS)
+10044	LOW	WARN	Big Redirect Detected (Potential Sensitive Information Leak)
+10045	LOW	WARN	Source Code Disclosure - /WEB-INF folder
+10046	MEDIUM	WARN	Generic Padding Oracle
+10047	LOW	WARN	HTTPS Content Available via HTTP
+10048	MEDIUM	WARN	Remote Code Execution - Shell Shock
+10049	HIGH	FAIL	Content Cacheability
+10050	LOW	WARN	Retrieved from Cache
+10051	LOW	WARN	Relative Path Confusion
+10052	LOW	WARN	X-ChromeLogger-Data (XCOLD) Header Information Leak
+10054	LOW	WARN	Cookie without SameSite Attribute
+10055	LOW	WARN	CSP Scanner
+10056	MEDIUM	WARN	X-Debug-Token Information Leak
+10057	LOW	WARN	Username Hash Found
+10058	MEDIUM	WARN	GET for POST
+10061	HIGH	FAIL	X-AspNet-Version Response Header Scanner
+10062	LOW	WARN	PII Scanner
+10063	MEDIUM	WARN	Feature Policy Header Not Set
+10096	HIGH	FAIL	Timestamp Disclosure
+10097	HIGH	FAIL	Hash Disclosure
+10098	MEDIUM	WARN	Cross-Domain Misconfiguration
+10099	LOW	WARN	Source Code Disclosure
+
+# Input Validation and XSS
+40012	HIGH	FAIL	Cross Site Scripting (Reflected)
+40013	HIGH	FAIL	Session Fixation
+40014	HIGH	FAIL	Cross Site Scripting (Persistent)
+40016	HIGH	FAIL	Cross Site Scripting (Persistent) - Prime
+40017	HIGH	FAIL	Cross Site Scripting (Persistent) - Spider
+40018	HIGH	FAIL	SQL Injection
+40019	HIGH	FAIL	SQL Injection - MySQL
+40020	HIGH	FAIL	SQL Injection - Hypersonic SQL
+40021	HIGH	FAIL	SQL Injection - Oracle
+40022	HIGH	FAIL	SQL Injection - PostgreSQL
+40023	HIGH	FAIL	Possible Username Enumeration
+40024	MEDIUM	WARN	SQL Injection - SQLite
+40025	HIGH	FAIL	Proxy Disclosure
+40026	MEDIUM	WARN	Cross Site Scripting (DOM Based)
+40027	MEDIUM	WARN	SQL Injection - MsSQL
+40028	MEDIUM	WARN	CRLF Injection
+40029	MEDIUM	WARN	LDAP Injection
+40030	MEDIUM	WARN	XPATH Injection
+40031	MEDIUM	WARN	XML External Entity Attack
+40032	MEDIUM	WARN	NoSQL Injection - MongoDB
+40033	MEDIUM	WARN	Directory Traversal
+40034	MEDIUM	WARN	Path Traversal
+40035	HIGH	FAIL	Hidden File Finder
+40036	MEDIUM	WARN	Server Side Include
+40037	HIGH	FAIL	Remote File Inclusion
+40038	MEDIUM	WARN	Cross Site Scripting (Persistent) - OData
+40039	MEDIUM	WARN	Web Cache Deception
+
+# API Security
+90001	MEDIUM	WARN	Insecure HTTP Method
+90002	LOW	WARN	Private IP Disclosure
+90003	LOW	WARN	Sub Resource Integrity Attribute Missing
+90004	LOW	WARN	Insufficient Site Isolation Against Spectre Vulnerability
+90005	LOW	WARN	Sec-Fetch-Dest Header is Missing
+90006	LOW	WARN	Sec-Fetch-Site Header is Missing
+90007	LOW	WARN	Sec-Fetch-User Header is Missing
+90008	LOW	WARN	Content Security Policy (CSP) Header Not Set
+90009	LOW	WARN	Dangerous JS Functions
+90010	LOW	WARN	Cookie Slack Detector
+90011	MEDIUM	WARN	Charset Mismatch
+90017	HIGH	FAIL	XSLT Injection
+90018	MEDIUM	WARN	SQL Injection - Blind
+90019	HIGH	FAIL	Code Injection
+90020	HIGH	FAIL	Command Injection
+90021	MEDIUM	WARN	XPath Injection
+90022	HIGH	FAIL	Application Error Disclosure
+90023	LOW	WARN	XML External Entity Attack
+90024	MEDIUM	WARN	Generic Padding Oracle
+90025	LOW	WARN	Expression Language Injection
+90026	MEDIUM	WARN	SOAP Action Spoofing
+90027	LOW	WARN	Cookie Slack Detector
+90028	HIGH	FAIL	Insecure Authentication
+90029	MEDIUM	WARN	LDAP Injection
+90030	LOW	WARN	WSDL File Detection
+
+# Custom Rules for RAG Agent v2
+# JWT Token Security
+90100	HIGH	FAIL	JWT Token Exposed in URL
+90101	HIGH	FAIL	JWT Token in Local Storage
+90102	MEDIUM	WARN	JWT Token without Expiry
+90103	HIGH	FAIL	Weak JWT Secret
+
+# API Endpoint Security  
+90200	MEDIUM	WARN	Unprotected API Endpoint
+90201	HIGH	FAIL	API Key Exposed
+90202	MEDIUM	WARN	API Rate Limiting Missing
+90203	HIGH	FAIL	Sensitive Data in API Response
+
+# File Upload Security
+90300	HIGH	FAIL	Unrestricted File Upload
+90301	MEDIUM	WARN	File Upload Size Limit Missing
+90302	HIGH	FAIL	Executable File Upload Allowed
+
+# Database Security
+90400	HIGH	FAIL	Database Connection String Exposed  
+90401	HIGH	FAIL	Database Credentials in Source
+90402	MEDIUM	WARN	Database Error Messages Exposed
+
+# Ignored Rules (False Positives or Not Applicable)
+# These rules are commonly triggered but may not be relevant for this application
+10108	IGNORE	IGNORE	Reverse Tabnabbing (not applicable for API-first app)
+10109	IGNORE	IGNORE	Modern Web Application (reduces noise)
+2	IGNORE	IGNORE	Private IP Disclosure (acceptable in development)
+3	IGNORE	IGNORE	Session ID in URL Rewrite (not using URL rewriting)
+
+# Environment-specific adjustments
+# Development/Staging - More lenient
+# Production - Stricter rules
+# These can be overridden by environment variables in the workflow
