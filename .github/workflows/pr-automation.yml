@@ -1,0 +1,463 @@
+name: Pull Request Automation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  pull_request_review:
+    types: [submitted]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: read
+  statuses: read
+
+jobs:
+  # Job 1: PR Validation and Auto-labeling
+  pr-validation:
+    name: 🏷️ PR Validation & Auto-labeling
+    runs-on: ubuntu-latest
+    if: github.event.action == 'opened' || github.event.action == 'synchronize' || github.event.action == 'reopened'
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        
+    - name: 🔍 Analyze PR changes
+      id: analyze
+      run: |
+        echo "Analyzing PR changes..."
+        
+        # Get changed files
+        CHANGED_FILES=$(git diff --name-only ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }})
+        echo "changed_files<<EOF" >> $GITHUB_OUTPUT
+        echo "$CHANGED_FILES" >> $GITHUB_OUTPUT
+        echo "EOF" >> $GITHUB_OUTPUT
+        
+        # Count changes
+        BACKEND_CHANGES=$(echo "$CHANGED_FILES" | grep -c "^backend/" || true)
+        FRONTEND_CHANGES=$(echo "$CHANGED_FILES" | grep -c "^frontend/" || true)
+        DOCS_CHANGES=$(echo "$CHANGED_FILES" | grep -c -E "\.(md|rst|txt)$" || true)
+        TEST_CHANGES=$(echo "$CHANGED_FILES" | grep -c -E "test_.*\.py$|.*\.test\.(js|ts)x?$" || true)
+        CONFIG_CHANGES=$(echo "$CHANGED_FILES" | grep -c -E "\.(yml|yaml|json|toml|ini|conf)$" || true)
+        
+        echo "backend_changes=$BACKEND_CHANGES" >> $GITHUB_OUTPUT
+        echo "frontend_changes=$FRONTEND_CHANGES" >> $GITHUB_OUTPUT
+        echo "docs_changes=$DOCS_CHANGES" >> $GITHUB_OUTPUT
+        echo "test_changes=$TEST_CHANGES" >> $GITHUB_OUTPUT
+        echo "config_changes=$CONFIG_CHANGES" >> $GITHUB_OUTPUT
+        
+        # Calculate PR size
+        TOTAL_ADDITIONS=$(git diff --numstat ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }} | awk '{sum += $1} END {print sum}')
+        TOTAL_DELETIONS=$(git diff --numstat ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }} | awk '{sum += $2} END {print sum}')
+        TOTAL_CHANGES=$((TOTAL_ADDITIONS + TOTAL_DELETIONS))
+        
+        echo "total_changes=$TOTAL_CHANGES" >> $GITHUB_OUTPUT
+        
+        if [ $TOTAL_CHANGES -lt 50 ]; then
+          echo "pr_size=XS" >> $GITHUB_OUTPUT
+        elif [ $TOTAL_CHANGES -lt 150 ]; then
+          echo "pr_size=S" >> $GITHUB_OUTPUT
+        elif [ $TOTAL_CHANGES -lt 400 ]; then
+          echo "pr_size=M" >> $GITHUB_OUTPUT
+        elif [ $TOTAL_CHANGES -lt 1000 ]; then
+          echo "pr_size=L" >> $GITHUB_OUTPUT
+        else
+          echo "pr_size=XL" >> $GITHUB_OUTPUT
+        fi
+        
+    - name: 🏷️ Add labels based on changes
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const { analyze } = require('./scripts/pr-analyzer');
+          
+          const labels = [];
+          const outputs = ${{ toJSON(steps.analyze.outputs) }};
+          
+          // Size labels
+          labels.push(`size:${outputs.pr_size}`);
+          
+          // Component labels
+          if (outputs.backend_changes > 0) labels.push('backend');
+          if (outputs.frontend_changes > 0) labels.push('frontend');
+          if (outputs.docs_changes > 0) labels.push('documentation');
+          if (outputs.test_changes > 0) labels.push('tests');
+          if (outputs.config_changes > 0) labels.push('configuration');
+          
+          // Type detection based on PR title and description
+          const title = context.payload.pull_request.title.toLowerCase();
+          const body = context.payload.pull_request.body || '';
+          
+          if (title.includes('feat') || title.includes('feature')) labels.push('enhancement');
+          if (title.includes('fix') || title.includes('bug')) labels.push('bug');
+          if (title.includes('refactor')) labels.push('refactoring');
+          if (title.includes('docs')) labels.push('documentation');
+          if (title.includes('test')) labels.push('tests');
+          if (title.includes('breaking')) labels.push('breaking-change');
+          if (title.includes('security')) labels.push('security');
+          if (title.includes('deps') || title.includes('dependency')) labels.push('dependencies');
+          
+          // Add priority based on keywords
+          if (title.includes('urgent') || title.includes('critical') || body.includes('URGENT')) {
+            labels.push('priority:high');
+          } else if (title.includes('minor') || body.includes('nice to have')) {
+            labels.push('priority:low');
+          } else {
+            labels.push('priority:medium');
+          }
+          
+          // Apply labels
+          await github.rest.issues.addLabels({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.payload.pull_request.number,
+            labels: labels
+          });
+          
+    - name: 📝 Add PR size warning for large PRs
+      uses: actions/github-script@v7
+      if: steps.analyze.outputs.pr_size == 'XL'
+      with:
+        script: |
+          await github.rest.issues.createComment({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number: context.payload.pull_request.number,
+            body: `## ⚠️ Large Pull Request Detected
+            
+            This PR has been marked as **XL** (${${{ steps.analyze.outputs.total_changes }}+ changes).
+            
+            **Recommendations:**
+            - Consider breaking this into smaller, focused PRs
+            - Ensure comprehensive testing
+            - Add detailed description and documentation
+            - Request additional reviewers if needed
+            
+            **Review Checklist:**
+            - [ ] All changes are well documented
+            - [ ] Tests cover new functionality
+            - [ ] No breaking changes without proper migration
+            - [ ] Performance impact has been considered
+            `
+          });
+
+  # Job 2: Auto-assign reviewers
+  auto-assign:
+    name: 👥 Auto-assign Reviewers
+    runs-on: ubuntu-latest
+    if: github.event.action == 'opened'
+    
+    steps:
+    - name: 👥 Assign reviewers based on CODEOWNERS and file changes
+      uses: actions/github-script@v7
+      with:
+        script: |
+          // Define code owners and their expertise areas
+          const codeOwners = {
+            backend: ['@backend-team-lead', '@senior-backend-dev'],
+            frontend: ['@frontend-team-lead', '@senior-frontend-dev'],  
+            security: ['@security-team-lead'],
+            docs: ['@tech-writer', '@documentation-team'],
+            infrastructure: ['@devops-team-lead', '@platform-engineer']
+          };
+          
+          const changedFiles = `${{ steps.analyze.outputs.changed_files }}`.split('\n');
+          const reviewers = new Set();
+          
+          // Assign based on changed files
+          changedFiles.forEach(file => {
+            if (file.startsWith('backend/')) {
+              codeOwners.backend.forEach(owner => reviewers.add(owner.replace('@', '')));
+            }
+            if (file.startsWith('frontend/')) {
+              codeOwners.frontend.forEach(owner => reviewers.add(owner.replace('@', '')));
+            }
+            if (file.includes('security') || file.includes('auth')) {
+              codeOwners.security.forEach(owner => reviewers.add(owner.replace('@', '')));
+            }
+            if (file.match(/\.(md|rst|txt)$/)) {
+              codeOwners.docs.forEach(owner => reviewers.add(owner.replace('@', '')));
+            }
+            if (file.includes('docker') || file.includes('k8s') || file.includes('deploy')) {
+              codeOwners.infrastructure.forEach(owner => reviewers.add(owner.replace('@', '')));
+            }
+          });
+          
+          // Remove PR author from reviewers
+          reviewers.delete(context.payload.pull_request.user.login);
+          
+          // Assign reviewers (max 3)
+          const reviewerList = Array.from(reviewers).slice(0, 3);
+          
+          if (reviewerList.length > 0) {
+            await github.rest.pulls.requestReviewers({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+              reviewers: reviewerList
+            });
+          }
+
+  # Job 3: PR Template Validation
+  template-validation:
+    name: 📋 PR Template Validation
+    runs-on: ubuntu-latest
+    if: github.event.action == 'opened'
+    
+    steps:
+    - name: 📋 Check PR description completeness
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const body = context.payload.pull_request.body || '';
+          const title = context.payload.pull_request.title;
+          
+          const requiredSections = [
+            '## Summary',
+            '## Changes Made',
+            '## Testing',
+            '## Checklist'
+          ];
+          
+          const missingSections = requiredSections.filter(section => 
+            !body.includes(section)
+          );
+          
+          const issues = [];
+          
+          // Check for required sections
+          if (missingSections.length > 0) {
+            issues.push(`Missing required sections: ${missingSections.join(', ')}`);
+          }
+          
+          // Check title format
+          if (!/^(feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert)(\(.+\))?: .+/.test(title)) {
+            issues.push('PR title should follow conventional commit format: `type(scope): description`');
+          }
+          
+          // Check for linked issues
+          if (!body.includes('Closes #') && !body.includes('Fixes #') && !body.includes('Resolves #')) {
+            issues.push('Consider linking related issues using "Closes #", "Fixes #", or "Resolves #"');
+          }
+          
+          if (issues.length > 0) {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: `## 📋 PR Template Validation
+              
+              **Issues found:**
+              ${issues.map(issue => `- ${issue}`).join('\n')}
+              
+              **Please address these issues to help with the review process.**
+              
+              **Expected PR Title Format:**
+              \`type(scope): description\`
+              
+              **Examples:**
+              - \`feat(backend): add user authentication endpoint\`
+              - \`fix(frontend): resolve login form validation\`
+              - \`docs: update API documentation\`
+              `
+            });
+            
+            // Add needs-work label
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              labels: ['needs-work']
+            });
+          }
+
+  # Job 4: Auto-merge for approved PRs
+  auto-merge:
+    name: 🤖 Auto-merge
+    runs-on: ubuntu-latest
+    if: github.event.action == 'submitted' && github.event.review.state == 'approved'
+    
+    steps:
+    - name: 🤖 Enable auto-merge for approved PRs
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const pr = await github.rest.pulls.get({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            pull_number: context.payload.pull_request.number
+          });
+          
+          // Check if PR has required approvals and passing checks
+          const reviews = await github.rest.pulls.listReviews({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            pull_number: context.payload.pull_request.number
+          });
+          
+          const approvals = reviews.data.filter(review => review.state === 'APPROVED').length;
+          const requiredApprovals = pr.data.base.ref === 'main' ? 2 : 1;
+          
+          // Check if PR has auto-merge label
+          const hasAutoMergeLabel = pr.data.labels.some(label => label.name === 'auto-merge');
+          
+          if (approvals >= requiredApprovals && hasAutoMergeLabel) {
+            // Check if all checks are passing
+            const checks = await github.rest.checks.listForRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: pr.data.head.sha
+            });
+            
+            const allChecksPassed = checks.data.check_runs.every(check => 
+              check.status === 'completed' && check.conclusion === 'success'
+            );
+            
+            if (allChecksPassed) {
+              await github.rest.pulls.merge({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.payload.pull_request.number,
+                merge_method: 'squash'
+              });
+              
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.pull_request.number,
+                body: '🎉 PR automatically merged after receiving required approvals and passing all checks!'
+              });
+            }
+          }
+
+  # Job 5: Stale PR management
+  stale-pr-management:
+    name: 🧹 Stale PR Management
+    runs-on: ubuntu-latest
+    if: github.event.action == 'synchronize'
+    
+    steps:
+    - name: 🧹 Remove stale label on update
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const labels = context.payload.pull_request.labels.map(l => l.name);
+          
+          if (labels.includes('stale')) {
+            await github.rest.issues.removeLabel({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              name: 'stale'
+            });
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              body: '🔄 PR updated - removing stale label.'
+            });
+          }
+
+  # Job 6: Comment-based commands
+  command-handler:
+    name: 🤖 Comment Commands
+    runs-on: ubuntu-latest
+    if: github.event_name == 'issue_comment' && github.event.issue.pull_request
+    
+    steps:
+    - name: 🤖 Handle comment commands
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const comment = context.payload.comment.body.toLowerCase().trim();
+          const commenter = context.payload.comment.user.login;
+          
+          // Only allow certain users to run commands
+          const allowedUsers = ['owner', 'collaborator', 'member'];
+          const userPermission = await github.rest.repos.getCollaboratorPermissionLevel({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            username: commenter
+          });
+          
+          if (!allowedUsers.includes(userPermission.data.permission)) {
+            return;
+          }
+          
+          // Handle /rerun command
+          if (comment.startsWith('/rerun')) {
+            await github.rest.actions.reRunWorkflow({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: context.runId
+            });
+            
+            await github.rest.reactions.createForIssueComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: context.payload.comment.id,
+              content: '+1'
+            });
+          }
+          
+          // Handle /merge command
+          if (comment === '/merge') {
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.issue.number,
+              labels: ['auto-merge']
+            });
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.issue.number,
+              body: '🤖 Auto-merge enabled. PR will be merged automatically when all checks pass and required approvals are received.'
+            });
+          }
+          
+          // Handle /hold command
+          if (comment === '/hold') {
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.issue.number,
+              labels: ['do-not-merge/hold']
+            });
+            
+            await github.rest.reactions.createForIssueComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: context.payload.comment.id,
+              content: 'eyes'
+            });
+          }
+          
+          // Handle /unhold command
+          if (comment === '/unhold') {
+            try {
+              await github.rest.issues.removeLabel({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.issue.number,
+                name: 'do-not-merge/hold'
+              });
+            } catch (error) {
+              // Label might not exist
+            }
+            
+            await github.rest.reactions.createForIssueComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: context.payload.comment.id,
+              content: '+1'
+            });
+          }

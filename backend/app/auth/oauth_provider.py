@@ -299,6 +299,27 @@ class GoogleOAuthProvider:
         )
 
 
-# Instancias de proveedores
-azure_oauth = AzureOAuthProvider()
-google_oauth = GoogleOAuthProvider()
+# Lazy-loaded provider instances
+_azure_oauth_instance = None
+_google_oauth_instance = None
+
+
+def get_azure_oauth() -> AzureOAuthProvider:
+    """Get Azure OAuth provider instance (lazy-loaded)."""
+    global _azure_oauth_instance
+    if _azure_oauth_instance is None:
+        _azure_oauth_instance = AzureOAuthProvider()
+    return _azure_oauth_instance
+
+
+def get_google_oauth() -> GoogleOAuthProvider:
+    """Get Google OAuth provider instance (lazy-loaded)."""
+    global _google_oauth_instance
+    if _google_oauth_instance is None:
+        _google_oauth_instance = GoogleOAuthProvider()
+    return _google_oauth_instance
+
+
+# For backward compatibility, provide the old interface
+azure_oauth = get_azure_oauth
+google_oauth = get_google_oauth

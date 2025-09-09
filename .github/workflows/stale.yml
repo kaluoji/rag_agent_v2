@@ -1,0 +1,102 @@
+name: Mark stale issues and pull requests
+
+on:
+  schedule:
+    # Run every day at 1:00 AM UTC
+    - cron: '0 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  stale:
+    name: 🧹 Mark Stale Issues and PRs
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 🧹 Stale action
+      uses: actions/stale@v9
+      with:
+        # Authentication
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
+        
+        # Stale issue configuration
+        stale-issue-message: |
+          👋 This issue has been marked as stale because it has been inactive for 30 days.
+          
+          If this issue is still relevant, please:
+          - Add a comment to keep it active
+          - Update the issue with current information
+          - Add appropriate labels to indicate priority
+          
+          This issue will be automatically closed in 7 days if no further activity occurs.
+          
+          Thank you for your contributions! 🚀
+          
+        close-issue-message: |
+          🔒 This issue has been automatically closed due to inactivity.
+          
+          If you believe this issue is still relevant, please feel free to reopen it with updated information or create a new issue referencing this one.
+          
+          Thank you for your understanding! 🙏
+          
+        stale-issue-label: 'stale'
+        exempt-issue-labels: 'pinned,security,bug,enhancement,good first issue,help wanted,priority:high'
+        days-before-issue-stale: 30
+        days-before-issue-close: 7
+        
+        # Stale PR configuration
+        stale-pr-message: |
+          👋 This pull request has been marked as stale because it has been inactive for 14 days.
+          
+          If this PR is still being worked on, please:
+          - Add a comment to indicate current status
+          - Push new commits if changes are needed
+          - Request a review if ready
+          - Add the `work-in-progress` label if still in development
+          
+          This PR will be automatically closed in 7 days if no further activity occurs.
+          
+          Thank you for your contribution! 🚀
+          
+        close-pr-message: |
+          🔒 This pull request has been automatically closed due to inactivity.
+          
+          If you'd like to continue working on this, you can:
+          - Reopen this PR and add updates
+          - Create a new PR with the latest changes
+          - Comment on this PR to discuss next steps
+          
+          Thank you for your contribution! 🙏
+          
+        stale-pr-label: 'stale'
+        exempt-pr-labels: 'pinned,security,work-in-progress,do-not-merge/hold,priority:high'
+        days-before-pr-stale: 14
+        days-before-pr-close: 7
+        
+        # Draft PR configuration
+        exempt-draft-pr: true
+        
+        # Operation limits
+        operations-per-run: 50
+        
+        # Additional options
+        remove-stale-when-updated: true
+        debug-only: false
+        ascending: true
+        start-date: '2024-01-01T00:00:00Z'
+        
+        # Custom exempt labels based on activity
+        exempt-all-assignees: true
+        exempt-all-milestones: true
+        
+        # Only process items with activity older than this
+        only-labels: '' # Process all items
+        
+        # Delete branch after closing stale PR
+        delete-branch: false
+        
+        # Custom close reason
+        close-issue-reason: 'not_planned'

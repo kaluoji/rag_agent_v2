@@ -22,7 +22,7 @@ class TestTokenRevocation:
             username="testuser",
             email="test@example.com",
             hashed_password="hashedpassword",
-            role=UserRole.USER,
+            role=UserRole.ANALYST,
             is_active=True
         )
     
@@ -104,12 +104,13 @@ class TestTokenRevocation:
     @patch('app.auth.jwt_handler.token_blacklist_service')
     def test_revoke_expired_token(self, mock_blacklist_service):
         """Test de revocación de token ya expirado."""
-        # Crear token ya expirado
+        # Crear token ya expirado - usar timestamp para mayor precisión
+        expired_time = datetime.utcnow() - timedelta(minutes=30)
         payload = {
             "sub": "1",
             "username": "testuser",
-            "exp": datetime.utcnow() - timedelta(minutes=30),  # Expirado
-            "iat": datetime.utcnow() - timedelta(minutes=60),
+            "exp": int(expired_time.timestamp()),  # Convertir a timestamp
+            "iat": int((datetime.utcnow() - timedelta(minutes=60)).timestamp()),
             "type": "access",
             "jti": secrets.token_urlsafe(32)
         }

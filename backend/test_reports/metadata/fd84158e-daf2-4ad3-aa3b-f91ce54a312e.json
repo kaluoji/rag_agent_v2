@@ -1,0 +1,9 @@
+{
+  "report_id": "fd84158e-daf2-4ad3-aa3b-f91ce54a312e",
+  "status": "error",
+  "query": "Genera un reporte de normativas",
+  "timestamp": "2025-09-09T07:58:20.737524",
+  "estimated_time": 30,
+  "report_path": null,
+  "message": "Error al generar el reporte: Connection error."
+}
