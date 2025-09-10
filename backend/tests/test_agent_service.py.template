@@ -1,0 +1,32 @@
+"""
+Tests para app/services/agent_service.py
+Coverage objetivo: 80%+
+"""
+import pytest
+from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import AsyncMock
+
+# TODO: Importar el módulo a testear
+# from app.services.agent_service import ...
+
+
+class TestAgentService:
+    """Tests para AgentService"""
+    
+    def setup_method(self):
+        """Setup para cada test"""
+        # TODO: Inicializar mocks y fixtures
+        pass
+    
+    def test_agentservice_initialization(self):
+        """Test de inicialización de AgentService"""
+        # TODO: Implementar test
+        assert True
+
+class TestFunctions:
+    """Tests para funciones del módulo"""
+
+    def test_get_agent_service(self):
+        """Test para get_agent_service"""
+        # TODO: Implementar test
+        assert True

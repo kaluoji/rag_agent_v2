@@ -1,0 +1,49 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rag-agent-v2
+  labels:
+    name: rag-agent-v2
+    environment: production
+    app.kubernetes.io/name: rag-agent-v2
+    app.kubernetes.io/component: namespace
+    app.kubernetes.io/part-of: rag-agent-platform
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: rag-agent-quota
+  namespace: rag-agent-v2
+spec:
+  hard:
+    requests.cpu: "8"
+    requests.memory: 16Gi
+    limits.cpu: "16"
+    limits.memory: 32Gi
+    persistentvolumeclaims: "10"
+    pods: "20"
+    services: "10"
+    secrets: "20"
+    configmaps: "20"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: rag-agent-limits
+  namespace: rag-agent-v2
+spec:
+  limits:
+  - default:
+      memory: "1Gi"
+      cpu: "500m"
+    defaultRequest:
+      memory: "256Mi"
+      cpu: "100m"
+    type: Container
+  - max:
+      memory: "4Gi"
+      cpu: "2"
+    min:
+      memory: "128Mi"
+      cpu: "50m"
+    type: Container

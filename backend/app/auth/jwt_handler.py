@@ -112,6 +112,16 @@ class JWTHandler:
         try:
             payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
             
+            # SECURITY FIX: Check if token is in blacklist first
+            jti = payload.get("jti")
+            if jti and token_blacklist_service.is_token_blacklisted(jti):
+                logger.warning(f"Token {jti} is blacklisted")
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Token has been revoked",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            
             # Verificar tipo de token
             if payload.get("type") != token_type:
                 logger.warning(f"Token type mismatch. Expected: {token_type}, Got: {payload.get('type')}")
@@ -203,8 +213,13 @@ class JWTHandler:
             True si se revocó exitosamente
         """
         try:
-            # Decodificar y validar el token
-            payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+            # Decodificar token sin verificar expiración para poder procesarlo
+            payload = jwt.decode(
+                token, 
+                self.secret_key, 
+                algorithms=[self.algorithm],
+                options={"verify_exp": False}  # No verificar expiración aquí
+            )
             jti = payload.get("jti")
             exp = payload.get("exp")
             
@@ -261,7 +276,12 @@ class JWTHandler:
         # Procesar cada token
         for token in tokens:
             try:
-                payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+                payload = jwt.decode(
+                    token, 
+                    self.secret_key, 
+                    algorithms=[self.algorithm],
+                    options={"verify_exp": False}  # No verificar expiración aquí
+                )
                 jti = payload.get("jti")
                 exp = payload.get("exp")
                 
@@ -303,7 +323,12 @@ class JWTHandler:
             True si el token está revocado
         """
         try:
-            payload = jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+            payload = jwt.decode(
+                token, 
+                self.secret_key, 
+                algorithms=[self.algorithm],
+                options={"verify_exp": False}  # No verificar expiración aquí
+            )
             jti = payload.get("jti")
             
             if not jti:

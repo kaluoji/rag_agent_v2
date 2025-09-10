@@ -1,0 +1,386 @@
+# Network Policies for RAG Agent v2
+# Implements microsegmentation and zero-trust networking
+
+---
+# Default deny all ingress traffic
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: default-deny-ingress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+
+---
+# Allow ingress to backend from nginx
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backend-ingress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: backend-ingress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-backend
+      app.kubernetes.io/component: backend
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow traffic from nginx
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: rag-agent-nginx
+          app.kubernetes.io/component: nginx
+    ports:
+    - protocol: TCP
+      port: 8000
+  # Allow traffic from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 8000
+  # Allow metrics scraping from monitoring
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: rag-agent-monitoring
+    ports:
+    - protocol: TCP
+      port: 9090
+
+---
+# Allow ingress to frontend from nginx and ingress controller
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend-ingress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: frontend-ingress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-frontend
+      app.kubernetes.io/component: frontend
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow traffic from nginx
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: rag-agent-nginx
+          app.kubernetes.io/component: nginx
+    ports:
+    - protocol: TCP
+      port: 80
+  # Allow traffic from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 80
+
+---
+# Allow ingress to nginx from ingress controller and internet
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nginx-ingress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: nginx-ingress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-nginx
+      app.kubernetes.io/component: nginx
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow traffic from ingress controller
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: ingress-nginx
+    ports:
+    - protocol: TCP
+      port: 80
+    - protocol: TCP
+      port: 443
+  # Allow metrics scraping
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: rag-agent-monitoring
+    ports:
+    - protocol: TCP
+      port: 9113
+
+---
+# Backend egress policy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backend-egress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: backend-egress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-backend
+      app.kubernetes.io/component: backend
+  policyTypes:
+  - Egress
+  egress:
+  # Allow DNS resolution
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Allow HTTPS traffic to external APIs (OpenAI, etc.)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+  # Allow HTTP traffic (for some APIs)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 80
+  # Allow connection to PostgreSQL (external database)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 5432
+  # Allow connection to Redis (external cache)
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 6379
+  # Allow connection to Supabase
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+
+---
+# Frontend egress policy (minimal requirements)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frontend-egress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: frontend-egress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-frontend
+      app.kubernetes.io/component: frontend
+  policyTypes:
+  - Egress
+  egress:
+  # Allow DNS resolution
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+
+---
+# Nginx egress policy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nginx-egress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: nginx-egress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-nginx
+      app.kubernetes.io/component: nginx
+  policyTypes:
+  - Egress
+  egress:
+  # Allow DNS resolution
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Allow connection to backend
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: rag-agent-backend
+          app.kubernetes.io/component: backend
+    ports:
+    - protocol: TCP
+      port: 8000
+  # Allow connection to frontend
+  - to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: rag-agent-frontend
+          app.kubernetes.io/component: frontend
+    ports:
+    - protocol: TCP
+      port: 80
+
+---
+# Allow monitoring to scrape metrics
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monitoring-ingress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: monitoring-ingress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rag-agent-monitoring
+  policyTypes:
+  - Ingress
+  ingress:
+  # Allow scraping from Prometheus in monitoring namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    ports:
+    - protocol: TCP
+      port: 8080
+
+---
+# Allow init containers and jobs to access necessary resources
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: init-container-egress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: init-container-egress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: init
+  policyTypes:
+  - Egress
+  egress:
+  # Allow DNS resolution
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Allow database connections for migrations
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 5432
+
+---
+# Backup job network policy
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backup-job-egress
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: backup-job-egress
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: backup
+  policyTypes:
+  - Egress
+  egress:
+  # Allow DNS resolution
+  - to: []
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
+  # Allow Kubernetes API access
+  - to: []
+    ports:
+    - protocol: TCP
+      port: 443
+
+---
+# Allow kube-system namespace access (for system components)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kube-system
+  namespace: rag-agent-v2
+  labels:
+    app.kubernetes.io/name: allow-kube-system
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: rag-agent-v2
+spec:
+  podSelector: {}
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  # Allow kube-system namespace
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system
+  egress:
+  # Allow to kube-system namespace  
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: kube-system

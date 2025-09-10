@@ -6,6 +6,7 @@ Provides comprehensive security headers, rate limiting, and request validation.
 import time
 import json
 import logging
+import asyncio
 from typing import Dict, Any, Optional, List
 from fastapi import Request, Response, HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -16,7 +17,7 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Adds comprehensive security headers to all responses"""
+    """Adds comprehensive security headers to all responses with strict CSP and XSS protection"""
     
     def __init__(self, app, config: Optional[Dict[str, Any]] = None):
         super().__init__(app)
@@ -29,18 +30,27 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Debug log
         if is_docs_endpoint:
             logger.info(f"SecurityHeadersMiddleware: Processing docs endpoint {request.url.path}")
-        # Security headers
+        # SECURITY FIX: Enhanced security headers with additional protections
         security_headers = {
             # XSS Protection
             "X-XSS-Protection": "1; mode=block",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
-            # HSTS (only for HTTPS)
-            "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
-            # Referrer Policy
+            # HSTS with preload and enhanced security
+            "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+            # Enhanced Referrer Policy
             "Referrer-Policy": "strict-origin-when-cross-origin",
-            # Permissions Policy
-            "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+            # Comprehensive Permissions Policy
+            "Permissions-Policy": (
+                "geolocation=(), microphone=(), camera=(), "
+                "payment=(), usb=(), magnetometer=(), gyroscope=(), "
+                "speaker=(), vibrate=(), fullscreen=(), sync-xhr=()"
+            ),
+            # Additional security headers
+            "X-Permitted-Cross-Domain-Policies": "none",
+            "Cross-Origin-Embedder-Policy": "require-corp",
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Resource-Policy": "same-origin",
             # Remove server info
             "Server": "RAG-Agent-API",
         }
@@ -49,43 +59,62 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             security_headers["Content-Security-Policy"] = self._get_csp_header()
         else:
             logger.info("SecurityHeadersMiddleware: CSP disabled for docs endpoint")
-        # Don't apply strict cache control to docs endpoints
+        # SECURITY FIX: Enhanced cache control with additional directives
         if not is_docs_endpoint:
             security_headers.update({
-                "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+                "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0, private",
                 "Pragma": "no-cache",
-                "Expires": "0"
+                "Expires": "0",
+                "Clear-Site-Data": '"cache", "cookies", "storage"' if request.method == "POST" and "logout" in request.url.path else None
             })
+            # Remove None values
+            security_headers = {k: v for k, v in security_headers.items() if v is not None}
         # Apply headers
         for header, value in security_headers.items():
             response.headers[header] = value
-        # Remove potentially sensitive headers
-        if "x-powered-by" in response.headers:
-            del response.headers["x-powered-by"]
+        # SECURITY FIX: Remove potentially sensitive headers more comprehensively
+        sensitive_headers = [
+            "x-powered-by", "server", "x-aspnet-version", "x-aspnetmvc-version",
+            "x-frame-options", "x-generator", "x-drupal-cache", "x-varnish"
+        ]
+        for header in sensitive_headers:
+            if header in response.headers:
+                del response.headers[header]
         return response
     
     def _get_csp_header(self) -> str:
-        """Generate Content Security Policy header"""
+        """Generate Content Security Policy header with strict security controls"""
         if settings.is_production():
+            # SECURITY FIX: Strict CSP for production - no unsafe-inline or unsafe-eval
             return ("default-src 'self'; "
-                    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
-                    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                    "script-src 'self' https://cdn.jsdelivr.net; "
+                    "style-src 'self' https://cdn.jsdelivr.net 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=' 'sha256-/9GcLBXhYLTmPjYiCLhI9wKDXF5NG2aNRwOSBgHJv0Q='; "
                     "img-src 'self' data: https://fastapi.tiangolo.com; "
-                    "font-src 'self'; "
-                    "connect-src 'self'; "
-                    "frame-ancestors 'none'")
+                    "font-src 'self' https://cdn.jsdelivr.net; "
+                    "connect-src 'self' wss: ws:; "
+                    "object-src 'none'; "
+                    "base-uri 'self'; "
+                    "frame-ancestors 'none'; "
+                    "form-action 'self'; "
+                    "upgrade-insecure-requests; "
+                    "block-all-mixed-content")
         else:
-            # More permissive for development including FastAPI docs
-            return ("default-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
+            # SECURITY FIX: More restrictive development CSP - removed unsafe-eval
+            return ("default-src 'self'; "
+                    "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
                     "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
                     "img-src 'self' data: https://fastapi.tiangolo.com; "
+                    "font-src 'self' https://cdn.jsdelivr.net; "
                     "connect-src 'self' ws: wss:; "
-                    "frame-ancestors 'none'")
+                    "object-src 'none'; "
+                    "base-uri 'self'; "
+                    "frame-ancestors 'none'; "
+                    "form-action 'self'")
 
     def _get_csp_header_for_docs(self) -> str:
-        """Generate permissive CSP for documentation endpoints"""
-        return ("default-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://fastapi.tiangolo.com; "
+        """Generate controlled CSP for documentation endpoints with minimal unsafe permissions"""
+        # SECURITY FIX: Even docs should have reasonable restrictions
+        return ("default-src 'self'; "
                 "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net; "
                 "script-src-elem 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
                 "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
@@ -93,17 +122,31 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 "img-src 'self' data: https://fastapi.tiangolo.com; "
                 "font-src 'self' https://cdn.jsdelivr.net; "
                 "connect-src 'self' https://cdn.jsdelivr.net; "
-                "frame-ancestors 'none'")
+                "object-src 'none'; "
+                "base-uri 'self'; "
+                "frame-ancestors 'none'; "
+                "form-action 'self'")
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Advanced rate limiting with Redis backend"""
+    """High-performance distributed rate limiting with Redis backend and advanced algorithms"""
     
     def __init__(self, app, redis_client: Optional[redis.Redis] = None):
         super().__init__(app)
         self.redis_client = redis_client or self._get_redis_client()
         self.enabled = self.redis_client is not None
         self.fallback_storage = {}  # In-memory fallback
+        self.pipeline_enabled = True  # Enable Redis pipeline for better performance
+        self.sliding_window_precision = 60  # Seconds precision for sliding window
+        
+        # Performance metrics
+        self.metrics = {
+            'requests_processed': 0,
+            'cache_hits': 0,
+            'cache_misses': 0,
+            'rate_limited': 0,
+            'errors': 0
+        }
 
     def _get_redis_client(self) -> Optional[redis.Redis]:
         """Initialize Redis client for rate limiting"""
@@ -184,33 +227,80 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return self._check_rate_limit_memory(client_id, now, window_start)
     
     async def _check_rate_limit_redis(self, client_id: str, now: int, window_start: int) -> bool:
-        """Redis-based rate limiting"""
+        """High-performance Redis-based rate limiting with sliding window and atomic operations"""
         try:
-            key = f"rate_limit:{client_id}"
+            self.metrics['requests_processed'] += 1
             
-            # Use Redis sorted set for sliding window
-            pipe = self.redis_client.pipeline()
+            # Use hash-based key partitioning for better distribution across Redis cluster
+            partition = hash(client_id) % 16  # 16 partitions for better distribution
+            key = f"rate_limit:{partition}:{client_id}"
             
-            # Remove old entries
-            pipe.zremrangebyscore(key, 0, window_start)
-            
-            # Count current requests
-            pipe.zcard(key)
-            
-            # Add current request
-            pipe.zadd(key, {str(now): now})
-            
-            # Set expiration
-            pipe.expire(key, settings.RATE_LIMIT_WINDOW)
-            
-            results = pipe.execute()
-            request_count = results[1]
-            
-            return request_count < settings.RATE_LIMIT_REQUESTS
+            if self.pipeline_enabled:
+                # Use pipeline for atomic operations and better performance
+                pipe = self.redis_client.pipeline()
+                
+                # Sliding window with sub-second precision
+                window_start_precise = now - settings.RATE_LIMIT_WINDOW
+                unique_request_id = f"{now}:{hash(client_id) % 10000}"
+                
+                # Remove old entries atomically
+                pipe.zremrangebyscore(key, 0, window_start_precise)
+                
+                # Count current requests
+                pipe.zcard(key)
+                
+                # Add current request with unique identifier to prevent duplicates
+                pipe.zadd(key, {unique_request_id: now})
+                
+                # Set expiration with some buffer time
+                pipe.expire(key, settings.RATE_LIMIT_WINDOW + 60)
+                
+                # Execute all operations atomically
+                results = await asyncio.to_thread(pipe.execute)
+                request_count = results[1]
+                
+                # Check if rate limit exceeded
+                if request_count >= settings.RATE_LIMIT_REQUESTS:
+                    # Remove the request we just added since it's over the limit
+                    await asyncio.to_thread(
+                        self.redis_client.zrem, key, unique_request_id
+                    )
+                    self.metrics['rate_limited'] += 1
+                    return False
+                
+                self.metrics['cache_hits'] += 1
+                return True
+            else:
+                # Fallback to individual operations
+                await asyncio.to_thread(
+                    self.redis_client.zremrangebyscore, key, 0, window_start
+                )
+                current_count = await asyncio.to_thread(
+                    self.redis_client.zcard, key
+                )
+                
+                if current_count >= settings.RATE_LIMIT_REQUESTS:
+                    self.metrics['rate_limited'] += 1
+                    return False
+                
+                await asyncio.to_thread(
+                    self.redis_client.zadd, key, {str(now): now}
+                )
+                await asyncio.to_thread(
+                    self.redis_client.expire, key, settings.RATE_LIMIT_WINDOW
+                )
+                
+                self.metrics['cache_hits'] += 1
+                return True
             
         except Exception as e:
+            self.metrics['errors'] += 1
             logger.error(f"Redis rate limiting error: {e}")
-            return True  # Fail open
+            # Implement circuit breaker pattern - disable pipeline on repeated failures
+            if "timeout" in str(e).lower() or "connection" in str(e).lower():
+                self.pipeline_enabled = False
+                logger.warning("Redis pipeline disabled due to connection issues")
+            return True  # Fail open for availability
     
     def _check_rate_limit_memory(self, client_id: str, now: int, window_start: int) -> bool:
         """Memory-based rate limiting fallback"""
@@ -234,6 +324,26 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self.fallback_storage.clear()
         
         return True
+
+    def get_metrics(self) -> Dict[str, Any]:
+        """Get rate limiting performance metrics"""
+        total_requests = self.metrics['requests_processed']
+        if total_requests == 0:
+            return self.metrics
+        
+        return {
+            **self.metrics,
+            'rate_limit_percentage': (self.metrics['rate_limited'] / total_requests) * 100,
+            'error_rate': (self.metrics['errors'] / total_requests) * 100,
+            'cache_hit_rate': (self.metrics['cache_hits'] / total_requests) * 100,
+            'redis_enabled': self.enabled,
+            'pipeline_enabled': self.pipeline_enabled
+        }
+    
+    def reset_metrics(self):
+        """Reset performance metrics"""
+        for key in self.metrics:
+            self.metrics[key] = 0
 
 class RequestValidationMiddleware(BaseHTTPMiddleware):
     """Validates incoming requests for security"""

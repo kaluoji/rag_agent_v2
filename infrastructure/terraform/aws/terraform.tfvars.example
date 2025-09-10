@@ -1,0 +1,60 @@
+# Example Terraform Variables Configuration
+# Copy this file to terraform.tfvars and customize for your environment
+
+# AWS Configuration
+aws_region = "us-west-2"
+
+# Project Configuration
+project_name = "rag-agent-v2"
+environment  = "prod"  # Options: dev, staging, prod
+
+# Network Configuration
+vpc_cidr = "10.0.0.0/16"
+
+# Database Configuration
+db_instance_class         = "db.t3.small"
+db_allocated_storage      = 20
+db_max_allocated_storage  = 100
+db_backup_retention       = 7
+db_backup_window         = "03:00-04:00"
+db_maintenance_window    = "sun:04:00-sun:05:00"
+
+# Redis Configuration
+redis_node_type       = "cache.t3.micro"
+redis_num_cache_nodes = 1
+redis_parameter_group = "default.redis7"
+
+# EKS Configuration
+eks_cluster_version = "1.28"
+eks_node_group_config = {
+  instance_types = ["t3.medium"]
+  scaling_config = {
+    desired_size = 2
+    max_size     = 10
+    min_size     = 1
+  }
+  disk_size     = 20
+  ami_type      = "AL2_x86_64"
+  capacity_type = "ON_DEMAND"
+}
+
+# SSL and Domain Configuration
+# ssl_certificate_arn = "arn:aws:acm:us-west-2:123456789012:certificate/12345678-1234-1234-1234-123456789012"
+# domain_name = "api.example.com"
+# create_route53_records = true
+
+# Security Configuration
+allowed_cidr_blocks = ["0.0.0.0/0"]  # Restrict this for production
+enable_waf = true
+
+# Monitoring Configuration
+enable_container_insights = true
+log_retention_days       = 30
+
+# Backup Configuration
+enable_point_in_time_recovery = true
+backup_schedule              = "cron(0 2 * * ? *)"  # Daily at 2 AM UTC
+
+# Auto Scaling Configuration
+enable_cluster_autoscaler         = true
+enable_horizontal_pod_autoscaler  = true

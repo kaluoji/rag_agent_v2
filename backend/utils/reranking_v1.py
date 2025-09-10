@@ -17,9 +17,9 @@ import json
 # Configuración mejorada de logging
 logger = logging.getLogger(__name__)
 
-# Caché mejorada con TTL (Time-To-Live)
+# High-performance TTL cache with monitoring and collision detection
 class TTLCache:
-    """Caché con tiempo de vida para los resultados de reranking."""
+    """Advanced TTL cache with performance monitoring and collision detection."""
     
     def __init__(self, max_size: int = 100, ttl: int = 3600):
         """
@@ -31,29 +31,97 @@ class TTLCache:
         """
         self.cache = {}
         self.timestamps = {}
+        self.access_count = {}  # Track access frequency for better LRU
         self.max_size = max_size
         self.ttl = ttl
+        
+        # Performance metrics
+        self.metrics = {
+            'hits': 0,
+            'misses': 0,
+            'evictions': 0,
+            'expirations': 0,
+            'collision_checks': 0,
+            'total_keys_generated': 0
+        }
+        
+        # Cache key quality tracking
+        self.key_history = []
+        self.max_key_history = 1000  # Keep last 1000 keys for analysis
     
     def get(self, key: str) -> Optional[Any]:
         """Obtiene un valor de la caché si existe y no ha expirado."""
         self._cleanup_expired()
+        
         if key in self.cache:
-            # Actualizar timestamp al acceder para implementar LRU
-            self.timestamps[key] = time.time()
+            # Update access metrics
+            current_time = time.time()
+            self.timestamps[key] = current_time
+            self.access_count[key] = self.access_count.get(key, 0) + 1
+            self.metrics['hits'] += 1
             return self.cache[key]
+        
+        self.metrics['misses'] += 1
         return None
     
     def set(self, key: str, value: Any) -> None:
         """Establece un valor en la caché con el timestamp actual."""
         self._cleanup_expired()
         
-        # Si la caché está llena, eliminar la entrada más antigua
-        if len(self.cache) >= self.max_size:
-            oldest_key = min(self.timestamps.items(), key=lambda x: x[1])[0]
-            self._remove(oldest_key)
+        # Track key for collision analysis
+        self._track_cache_key(key)
         
+        # Si la caché está llena, eliminar la entrada menos usada (LFU + LRU)
+        if len(self.cache) >= self.max_size:
+            self._evict_least_valuable()
+        
+        current_time = time.time()
         self.cache[key] = value
-        self.timestamps[key] = time.time()
+        self.timestamps[key] = current_time
+        self.access_count[key] = 1
+    
+    def _track_cache_key(self, key: str) -> None:
+        """Track cache keys for collision detection."""
+        self.metrics['total_keys_generated'] += 1
+        self.key_history.append(key)
+        
+        # Keep only recent keys to prevent memory growth
+        if len(self.key_history) > self.max_key_history:
+            self.key_history.pop(0)
+        
+        # Periodic collision check (every 100 keys)
+        if self.metrics['total_keys_generated'] % 100 == 0:
+            self._check_collisions()
+    
+    def _check_collisions(self) -> None:
+        """Check for cache key collisions."""
+        self.metrics['collision_checks'] += 1
+        
+        if len(self.key_history) < 10:
+            return
+            
+        quality_report = validate_cache_key_quality(self.key_history[-100:])  # Check last 100
+        
+        if quality_report['collision_rate'] > 0.01:  # More than 1% collision rate
+            logger.warning(f"High cache key collision rate detected: {quality_report['collision_rate']:.2%}")
+        
+        if quality_report['distribution_quality'] == 'poor':
+            logger.warning("Poor cache key distribution quality detected")
+    
+    def _evict_least_valuable(self) -> None:
+        """Evict the least valuable entry using LFU + LRU hybrid."""
+        if not self.cache:
+            return
+            
+        # Find entry with lowest access count, and among those, the oldest
+        min_access_count = min(self.access_count.values())
+        candidates = [(k, ts) for k, ts in self.timestamps.items() 
+                     if self.access_count[k] == min_access_count]
+        
+        # Among candidates with same access count, evict the oldest
+        oldest_key = min(candidates, key=lambda x: x[1])[0]
+        self._remove(oldest_key)
+        self.metrics['evictions'] += 1
     
     def _remove(self, key: str) -> None:
         """Elimina una entrada de la caché."""
@@ -61,54 +129,238 @@ class TTLCache:
             del self.cache[key]
         if key in self.timestamps:
             del self.timestamps[key]
+        if key in self.access_count:
+            del self.access_count[key]
     
     def _cleanup_expired(self) -> None:
         """Elimina entradas expiradas de la caché."""
         current_time = time.time()
         expired_keys = [k for k, ts in self.timestamps.items() if current_time - ts > self.ttl]
+        
         for key in expired_keys:
             self._remove(key)
+            self.metrics['expirations'] += 1
     
     def clear(self) -> None:
         """Limpia toda la caché."""
         self.cache.clear()
         self.timestamps.clear()
+        self.access_count.clear()
+    
+    def get_metrics(self) -> Dict[str, Any]:
+        """Get comprehensive cache performance metrics."""
+        total_requests = self.metrics['hits'] + self.metrics['misses']
+        hit_rate = self.metrics['hits'] / total_requests if total_requests > 0 else 0
+        
+        # Recent key quality analysis
+        key_quality = validate_cache_key_quality(self.key_history[-100:]) if self.key_history else {}
+        
+        return {
+            'size': len(self.cache),
+            'max_size': self.max_size,
+            'hit_rate': hit_rate,
+            'total_requests': total_requests,
+            **self.metrics,
+            'key_quality': key_quality,
+            'utilization': len(self.cache) / self.max_size
+        }
+    
+    def optimize_cache_size(self) -> Dict[str, Any]:
+        """Analyze and suggest optimal cache size based on usage patterns."""
+        metrics = self.get_metrics()
+        
+        # Calculate cache effectiveness
+        if metrics['total_requests'] < 100:
+            return {"suggestion": "insufficient_data", "current_size": len(self.cache)}
+        
+        hit_rate = metrics['hit_rate']
+        utilization = metrics['utilization']
+        eviction_rate = metrics['evictions'] / metrics['total_requests']
+        
+        suggestions = []
+        if hit_rate < 0.7 and utilization > 0.9:
+            suggestions.append("increase_size")
+        elif hit_rate > 0.9 and utilization < 0.5:
+            suggestions.append("decrease_size")
+        
+        if eviction_rate > 0.1:
+            suggestions.append("increase_ttl")
+        
+        return {
+            "current_performance": {
+                "hit_rate": hit_rate,
+                "utilization": utilization,
+                "eviction_rate": eviction_rate
+            },
+            "suggestions": suggestions,
+            "optimal_size_estimate": min(self.max_size * 2, int(self.max_size * (1 + eviction_rate)))
+        }
 
 # Inicializar la caché con TTL de 1 hora
 reranking_cache = TTLCache(max_size=100, ttl=3600)
 
-# Mejorar la función de generación de clave de caché
+# High-performance cache key generation with collision prevention
 def generate_cache_key(query: str, chunks: List[str]) -> str:
     """
-    Genera una clave de caché única y eficiente basada en la consulta y los chunks.
+    Optimized cache key generation with sub-millisecond performance and collision prevention.
     
-    Mejora:
-    - Usa un enfoque más compacto con consistencia criptográfica
-    - Considera solo muestras de chunks para claves muy largas
+    Features:
+    - Blake2b hash for faster computation than SHA256
+    - Intelligent content sampling for consistent keys
+    - Collision-resistant fingerprinting
+    - Memory-efficient processing
     """
-    # Normalizar la consulta (minúsculas, eliminar espacios extra)
-    query = re.sub(r'\s+', ' ', query.lower().strip())
+    # Fast query normalization
+    normalized_query = re.sub(r'\s+', ' ', query.lower().strip())[:500]  # Limit query length
     
-    # Para chunks muy extensos, usar solo muestras para no hacer la clave demasiado larga
-    sample_content = ""
-    if len(chunks) > 10:
-        # Tomar el primer chunk, un chunk del medio y el último chunk
-        sample_chunks = [chunks[0], chunks[len(chunks)//2], chunks[-1]]
-        for chunk in sample_chunks:
-            # Tomar los primeros 100 caracteres, los 100 del medio y los últimos 100
-            if len(chunk) > 300:
-                chunk_sample = chunk[:100] + chunk[len(chunk)//2-50:len(chunk)//2+50] + chunk[-100:]
-            else:
-                chunk_sample = chunk
-            sample_content += chunk_sample
-    else:
-        # Para pocos chunks, considerar todos pero con muestras
+    # Fast chunk fingerprinting with collision resistance
+    chunk_fingerprints = []
+    total_length = 0
+    
+    if len(chunks) <= 5:
+        # For small sets, hash each chunk individually
         for chunk in chunks:
-            sample_content += chunk[:200]
+            chunk_hash = hashlib.blake2b(chunk.encode(), digest_size=8).hexdigest()
+            chunk_fingerprints.append(chunk_hash)
+            total_length += len(chunk)
+    else:
+        # For large sets, use strategic sampling with position-aware hashing
+        positions = [0, len(chunks)//4, len(chunks)//2, 3*len(chunks)//4, len(chunks)-1]
+        
+        for pos in positions:
+            if pos < len(chunks):
+                chunk = chunks[pos]
+                # Create position-aware hash to prevent reordering attacks
+                content_sample = chunk[:150] + chunk[-150:] if len(chunk) > 300 else chunk
+                position_hash = hashlib.blake2b(
+                    f"{pos}:{content_sample}".encode(), 
+                    digest_size=8
+                ).hexdigest()
+                chunk_fingerprints.append(position_hash)
+                total_length += len(chunk)
+        
+        # Add total chunks count and average length as additional fingerprint
+        avg_length = total_length // len(chunks) if chunks else 0
+        metadata_fingerprint = f"{len(chunks)}:{avg_length}"
+        chunk_fingerprints.append(metadata_fingerprint)
     
-    # Concatenar consulta y muestras de chunks para formar la huella digital
-    content = f"{query}|{len(chunks)}|{sample_content}"
-    return hashlib.sha256(content.encode()).hexdigest()
+    # Create final key with Blake2b for speed (faster than SHA256)
+    combined_content = f"{normalized_query}|{'|'.join(chunk_fingerprints)}"
+    
+    # Use Blake2b with custom salt for domain separation
+    cache_key = hashlib.blake2b(
+        combined_content.encode(),
+        digest_size=16,  # 128-bit hash for good collision resistance vs space trade-off
+        salt=b'rag_rerank_cache_v2'  # Domain separator
+    ).hexdigest()
+    
+    return cache_key
+
+
+# Advanced cache key generation with semantic awareness
+def generate_semantic_cache_key(query: str, chunks: List[str], additional_context: Dict[str, Any] = None) -> str:
+    """
+    Semantic-aware cache key generation that considers query intent and chunk characteristics.
+    
+    This version can generate different cache entries for queries that are semantically different
+    even if lexically similar, improving cache relevance.
+    """
+    # Extract semantic indicators from query
+    query_indicators = []
+    
+    # Legal domain indicators
+    legal_terms = ["artículo", "ley", "reglamento", "norma", "jurisprudencia"]
+    for term in legal_terms:
+        if term in query.lower():
+            query_indicators.append(f"legal:{term}")
+    
+    # Query type indicators
+    if any(word in query.lower() for word in ["qué significa", "interpretar", "cómo"]):
+        query_indicators.append("type:interpretation")
+    elif any(word in query.lower() for word in ["artículo", "art.", "inciso"]):
+        query_indicators.append("type:specific_article")
+    elif "?" in query:
+        query_indicators.append("type:question")
+    
+    # Chunk characteristics fingerprint
+    chunk_characteristics = []
+    
+    if chunks:
+        # Sample chunk types
+        has_tables = any("|" in chunk and "---" in chunk for chunk in chunks[:5])
+        has_code = any("```" in chunk for chunk in chunks[:5])
+        has_lists = any(chunk.count("\n-") > 2 or chunk.count("\n*") > 2 for chunk in chunks[:5])
+        
+        if has_tables: chunk_characteristics.append("tables")
+        if has_code: chunk_characteristics.append("code")  
+        if has_lists: chunk_characteristics.append("lists")
+        
+        # Average chunk length category
+        avg_length = sum(len(chunk) for chunk in chunks) // len(chunks)
+        if avg_length < 200:
+            chunk_characteristics.append("short_chunks")
+        elif avg_length > 1000:
+            chunk_characteristics.append("long_chunks")
+        else:
+            chunk_characteristics.append("medium_chunks")
+    
+    # Include additional context if provided
+    context_indicators = []
+    if additional_context:
+        for key, value in additional_context.items():
+            if isinstance(value, (str, int, float, bool)):
+                context_indicators.append(f"{key}:{str(value)[:20]}")
+    
+    # Generate base cache key
+    base_key = generate_cache_key(query, chunks)
+    
+    # Create semantic enhancement
+    semantic_parts = query_indicators + chunk_characteristics + context_indicators
+    if semantic_parts:
+        semantic_suffix = hashlib.blake2b(
+            "|".join(semantic_parts).encode(),
+            digest_size=4
+        ).hexdigest()
+        return f"{base_key}_{semantic_suffix}"
+    
+    return base_key
+
+
+# Cache key validation and collision detection
+def validate_cache_key_quality(cache_keys: List[str]) -> Dict[str, Any]:
+    """
+    Validate cache key quality and detect potential collisions.
+    Useful for monitoring and debugging.
+    """
+    if not cache_keys:
+        return {"status": "empty", "collisions": 0, "unique_keys": 0}
+    
+    unique_keys = set(cache_keys)
+    collision_count = len(cache_keys) - len(unique_keys)
+    
+    # Analyze key distribution (first few characters)
+    prefix_distribution = {}
+    for key in unique_keys:
+        prefix = key[:4]  # First 4 characters
+        prefix_distribution[prefix] = prefix_distribution.get(prefix, 0) + 1
+    
+    # Calculate entropy of distribution
+    total_keys = len(unique_keys)
+    entropy = 0
+    for count in prefix_distribution.values():
+        p = count / total_keys
+        if p > 0:
+            entropy -= p * (p.bit_length() - 1)  # Fast log2 approximation
+    
+    return {
+        "status": "collision_detected" if collision_count > 0 else "healthy",
+        "total_keys": len(cache_keys),
+        "unique_keys": len(unique_keys),
+        "collisions": collision_count,
+        "collision_rate": collision_count / len(cache_keys) if cache_keys else 0,
+        "prefix_entropy": entropy,
+        "distribution_quality": "good" if entropy > 2.0 else "poor"
+    }
 
 # Asegurarse de que NLTK tenga los recursos necesarios
 def ensure_nltk_resources():

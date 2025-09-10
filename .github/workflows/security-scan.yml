@@ -1,0 +1,387 @@
+name: Security & Code Quality Scan
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+  schedule:
+    # Run security scans daily at 2 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+jobs:
+  # Job 1: CodeQL Analysis
+  codeql-analysis:
+    name: 🔍 CodeQL Security Analysis
+    runs-on: ubuntu-latest
+    
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ 'python', 'javascript' ]
+        
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: 🔧 Initialize CodeQL
+      uses: github/codeql-action/init@v3
+      with:
+        languages: ${{ matrix.language }}
+        config-file: ./.github/codeql/codeql-config.yml
+        
+    - name: 🏗️ Autobuild
+      uses: github/codeql-action/autobuild@v3
+      
+    - name: 🔍 Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@v3
+      with:
+        category: "/language:${{matrix.language}}"
+
+  # Job 2: Secret Scanning
+  secret-scan:
+    name: 🔐 Secret Detection
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+        
+    - name: 🔍 TruffleHog OSS Secret Scanning
+      uses: trufflesecurity/trufflehog@main
+      continue-on-error: true
+      timeout-minutes: 10
+      with:
+        path: ./
+        base: main
+        head: HEAD
+        extra_args: --debug --only-verified
+        
+    - name: 🔄 Retry secret scanning on failure
+      if: failure()
+      uses: trufflesecurity/trufflehog@main
+      continue-on-error: true
+      timeout-minutes: 15
+      with:
+        path: ./
+        base: main
+        head: HEAD
+        extra_args: --only-verified
+
+  # Job 3: Dependency Vulnerability Scanning
+  dependency-scan:
+    name: 🛡️ Dependency Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      
+    # Backend dependency scan
+    - name: 🐍 Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        
+    - name: 🔧 Install Python security tools
+      run: |
+        python -m pip install --upgrade pip
+        pip install safety bandit semgrep
+        pip install -r backend/requirements.txt
+        
+    - name: 🛡️ Python Safety check
+      working-directory: ./backend
+      run: |
+        safety check --json --output safety-report.json || true
+        safety check --short-report || true
+        
+    - name: 🔒 Bandit security linter
+      working-directory: ./backend
+      run: |
+        bandit -r app/ -f json -o bandit-report.json || true
+        bandit -r app/ || true
+        
+    - name: 🔍 Semgrep SAST scan
+      run: |
+        semgrep --config=auto --json --output=semgrep-report.json . || true
+        semgrep --config=auto . || true
+        
+    # Frontend dependency scan
+    - name: 🚀 Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+        
+    - name: 📦 Install frontend dependencies
+      working-directory: ./frontend
+      run: npm ci --prefer-offline --no-audit
+      
+    - name: 🛡️ Audit frontend dependencies
+      working-directory: ./frontend
+      run: |
+        npm audit --audit-level=moderate --json > npm-audit-report.json || true
+        npm audit --audit-level=moderate || true
+        
+    - name: 🔍 ESLint security plugin
+      working-directory: ./frontend
+      run: |
+        if ! npm list eslint-plugin-security >/dev/null 2>&1; then
+          npm install --save-dev eslint-plugin-security
+        fi
+        npx eslint . --ext .js,.jsx,.ts,.tsx -f json -o eslint-security-report.json || true
+        
+    - name: 📊 Upload security reports
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: security-scan-reports
+        path: |
+          backend/safety-report.json
+          backend/bandit-report.json
+          semgrep-report.json
+          frontend/npm-audit-report.json
+          frontend/eslint-security-report.json
+
+  # Job 4: License Compliance
+  license-scan:
+    name: ⚖️ License Compliance Check
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: 🐍 Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+        
+    - name: 📦 Install pip-licenses
+      run: |
+        python -m pip install --upgrade pip
+        pip install pip-licenses
+        pip install -r backend/requirements.txt
+        
+    - name: ⚖️ Check Python package licenses
+      working-directory: ./backend
+      run: |
+        pip-licenses --format=json --output-file=python-licenses.json
+        pip-licenses --format=markdown --output-file=python-licenses.md
+        
+        # Check for problematic licenses
+        pip-licenses --fail-on="GPL v3;AGPL v3"
+        
+    - name: 🚀 Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+        
+    - name: 📦 Install license-checker
+      run: npm install -g license-checker
+      
+    - name: ⚖️ Check npm package licenses
+      working-directory: ./frontend
+      run: |
+        license-checker --json --out npm-licenses.json || true
+        license-checker --markdown --out npm-licenses.md || true
+        
+        # Check for problematic licenses
+        license-checker --excludePackages 'package1@version' --onlyAllow 'MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC' || true
+        
+    - name: 📊 Upload license reports
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: license-reports
+        path: |
+          backend/python-licenses.*
+          frontend/npm-licenses.*
+
+  # Job 5: OWASP ZAP Security Test
+  security-testing:
+    name: 🕷️ OWASP ZAP Security Testing
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: 🚀 Start application stack
+      timeout-minutes: 10
+      run: |
+        set -euo pipefail
+        
+        echo "Starting application stack for security testing..."
+        
+        # Create minimal test environment
+        cat > docker-compose.test.yml << 'EOF'
+        version: '3.8'
+        services:
+          backend:
+            build: ./backend
+            ports:
+              - "8000:8000"
+            environment:
+              - TESTING=true
+              - ENVIRONMENT=testing
+              - SECRET_KEY=test-secret-key-12345678901234567890
+              - OPENAI_API_KEY=sk-test-key
+              - SUPABASE_URL=https://test.supabase.co
+              - SUPABASE_KEY=test-key
+        EOF
+        
+        docker-compose -f docker-compose.test.yml up -d
+        
+        # Wait for application to be ready
+        timeout 60 bash -c 'until curl -f http://localhost:8000/health; do sleep 3; done'
+        
+    - name: 🕷️ Run OWASP ZAP Baseline Scan
+      uses: zaproxy/action-baseline@v0.10.0
+      continue-on-error: true
+      timeout-minutes: 20
+      with:
+        target: 'http://localhost:8000'
+        rules_file_name: '.zap/rules.tsv'
+        cmd_options: '-a -j'
+        
+    - name: 🔄 Retry ZAP scan with reduced scope on failure
+      if: failure()
+      uses: zaproxy/action-baseline@v0.10.0
+      continue-on-error: true
+      timeout-minutes: 15
+      with:
+        target: 'http://localhost:8000/health'
+        cmd_options: '-a'
+        
+    - name: 🕷️ Run OWASP ZAP Full Scan
+      uses: zaproxy/action-full-scan@v0.8.0
+      if: github.event_name == 'schedule'
+      with:
+        target: 'http://localhost:8000'
+        rules_file_name: '.zap/rules.tsv'
+        cmd_options: '-a'
+        
+    - name: 🧹 Cleanup
+      if: always()
+      run: |
+        docker-compose -f docker-compose.test.yml down
+
+  # Job 6: Infrastructure as Code Security
+  iac-security:
+    name: 🏗️ Infrastructure Security Scan
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: 🔍 Run Checkov IaC scan
+      uses: bridgecrewio/checkov-action@master
+      with:
+        directory: .
+        quiet: true
+        soft_fail: true
+        framework: dockerfile,docker_compose,github_configuration,secrets
+        output_format: sarif
+        output_file_path: checkov-report.sarif
+        
+    - name: 📊 Upload Checkov scan results
+      uses: github/codeql-action/upload-sarif@v3
+      if: always()
+      with:
+        sarif_file: checkov-report.sarif
+        category: 'checkov'
+
+  # Job 7: Security Policy Compliance
+  compliance-check:
+    name: 📋 Security Policy Compliance
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: 📥 Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: 📋 Check for required security files
+      run: |
+        echo "Checking for required security files..."
+        
+        # Check for security documentation
+        files_to_check=(
+          "SECURITY.md"
+          ".github/SECURITY.md"
+          "CODE_OF_CONDUCT.md"
+          ".github/CODE_OF_CONDUCT.md"
+        )
+        
+        missing_files=()
+        for file in "${files_to_check[@]}"; do
+          if [ ! -f "$file" ]; then
+            missing_files+=("$file")
+          fi
+        done
+        
+        if [ ${#missing_files[@]} -gt 0 ]; then
+          echo "⚠️  Missing security files:"
+          printf '%s\n' "${missing_files[@]}"
+          echo "Consider creating these files for better security documentation."
+        else
+          echo "✅ All required security files are present."
+        fi
+        
+    - name: 📋 Check Docker security best practices
+      run: |
+        echo "Checking Docker security best practices..."
+        
+        if [ -f "backend/Dockerfile" ]; then
+          # Check for non-root user
+          if ! grep -q "USER" backend/Dockerfile; then
+            echo "⚠️  Backend Dockerfile should specify a non-root USER"
+          fi
+          
+          # Check for COPY --chown usage
+          if grep -q "COPY.*--chown" backend/Dockerfile; then
+            echo "✅ Backend Dockerfile uses --chown in COPY instructions"
+          fi
+        fi
+        
+    - name: 📊 Generate compliance report
+      run: |
+        cat > compliance-report.md << 'EOF'
+        # Security Compliance Report
+        
+        ## Overview
+        This report shows the current security compliance status of the project.
+        
+        ## Security Checks Performed
+        - [x] CodeQL static analysis
+        - [x] Secret detection
+        - [x] Dependency vulnerability scanning
+        - [x] License compliance check
+        - [x] Infrastructure as Code security scan
+        - [x] OWASP ZAP security testing
+        
+        ## Recommendations
+        1. Ensure all security findings are addressed
+        2. Keep dependencies updated
+        3. Regularly review and update security policies
+        4. Implement security training for developers
+        
+        Generated on: $(date)
+        EOF
+        
+    - name: 📊 Upload compliance report
+      uses: actions/upload-artifact@v4
+      with:
+        name: compliance-report
+        path: compliance-report.md

@@ -1,0 +1,95 @@
+# CodeQL configuration for RAG Agent v2
+
+name: "RAG Agent v2 CodeQL Configuration"
+
+# Disable default queries and use custom ones
+disable-default-queries: false
+
+# Additional queries to run
+queries:
+  - name: security-extended
+    uses: security-extended
+  - name: security-and-quality  
+    uses: security-and-quality
+  - name: code-scanning
+    uses: code-scanning
+
+# Custom query packs
+packs:
+  python:
+    - codeql/python-queries:AlertSuppression.ql
+    - codeql/python-queries:Security/CWE-079
+    - codeql/python-queries:Security/CWE-089
+    - codeql/python-queries:Security/CWE-094
+    - codeql/python-queries:Security/CWE-116
+    - codeql/python-queries:Security/CWE-117
+  javascript:
+    - codeql/javascript-queries:Security/CWE-079
+    - codeql/javascript-queries:Security/CWE-089
+    - codeql/javascript-queries:Security/CWE-094
+    - codeql/javascript-queries:Security/CWE-116
+    - codeql/javascript-queries:Security/CWE-352
+
+# Paths to include in analysis
+paths:
+  - "backend/app/**"
+  - "frontend/src/**"
+  - "frontend/public/**"
+
+# Paths to exclude from analysis  
+paths-ignore:
+  - "**/__pycache__/**"
+  - "**/node_modules/**"
+  - "**/dist/**"
+  - "**/build/**"
+  - "**/coverage/**"
+  - "**/htmlcov/**"
+  - "**/.pytest_cache/**"
+  - "**/venv/**"
+  - "**/.venv/**"
+  - "**/migrations/**"
+  - "**/*.min.js"
+  - "**/*.min.css"
+  - "**/vendor/**"
+  - "**/*.test.js"
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - "**/test_*.py"
+  - "**/tests/**"
+  - "**/*_test.py"
+
+# Query filters to reduce noise
+query-filters:
+  - include:
+      kind: problem
+      severity: error
+  - include:
+      kind: problem  
+      severity: warning
+      tags:
+        - security
+  - exclude:
+      id: py/unused-import
+  - exclude:
+      id: js/unused-local-variable
+  - exclude:
+      id: py/similar-function
+      
+# Note: Language-specific configurations are not supported in this format
+# Individual language settings should be configured through GitHub's UI
+# or through separate configuration files
+
+# Note: External data sources are managed by GitHub and cannot be customized
+# in configuration files. Use GitHub's security advisory database instead.
+
+# Note: Analysis configuration options are managed by GitHub Actions
+# and cannot be customized in configuration files
+
+# Note: SARIF output configuration is handled by the CodeQL action
+# These settings should be configured in the workflow file
+
+# Note: Custom rules and failure conditions should be configured
+# in the GitHub Actions workflow file using the CodeQL action parameters
+
+# Note: Integration settings are handled by the GitHub Actions workflow
+# Configure integrations in the security-scan.yml workflow file

@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git commit:*)",
+      "Bash(\"C:\\Program Files\\GitHub CLI\\gh.exe\" repo view --json owner,name)",
+      "Bash(\"C:\\Program Files\\GitHub CLI\\gh.exe\" run list --limit 5 --json databaseId,headBranch,status,conclusion,workflowName,createdAt)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

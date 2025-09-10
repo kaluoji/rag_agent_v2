@@ -13,7 +13,7 @@ from app.auth.models import (
     Permission
 )
 from app.auth.jwt_handler import jwt_handler
-from app.auth.oauth_provider import azure_oauth
+from app.auth.oauth_provider import get_azure_oauth
 from app.auth.security import (
     security_service, rate_limit_service,
     get_current_user, get_current_active_user, require_permissions
@@ -272,7 +272,7 @@ async def azure_login(redirect_uri: str, state: Optional[str] = None):
         URL de autorización de Azure AD
     """
     try:
-        auth_url = azure_oauth.get_authorization_url(redirect_uri, state)
+        auth_url = get_azure_oauth().get_authorization_url(redirect_uri, state)
         return {"authorization_url": auth_url}
         
     except Exception as e:
@@ -301,7 +301,7 @@ async def azure_callback(
     """
     try:
         # Intercambiar código por token
-        oauth_result = await azure_oauth.exchange_code_for_token(
+        oauth_result = await get_azure_oauth().exchange_code_for_token(
             azure_data.authorization_code,
             azure_data.redirect_uri
         )
