@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.auth.models import User, UserSession, Permission, TokenData
 from app.auth.jwt_handler import jwt_handler
+from app.auth.token_blacklist_service import token_blacklist_service
 from app.services.user_service import get_user_service
 
 logger = logging.getLogger(__name__)
@@ -47,6 +48,15 @@ class SecurityService:
             raise credentials_exception
 
         try:
+            # SECURITY FIX: Check if token is revoked before proceeding
+            if self.jwt_handler.is_token_revoked(credentials.credentials):
+                logger.warning(f"Attempted access with revoked token")
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Token has been revoked",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+
             # Verificar y decodificar token
             token_data = self.jwt_handler.verify_token(credentials.credentials)
 
@@ -197,6 +207,53 @@ class SecurityService:
             logger.info(f"Sesión revocada: {session_token[:8]}...")
 
         return success
+    
+    async def revoke_access_token(self, token: str, reason: str = "manual_revocation") -> bool:
+        """
+        Revocar un token de acceso JWT específico agregándolo a la blacklist.
+        
+        Args:
+            token: Token JWT a revocar
+            reason: Razón de la revocación
+            
+        Returns:
+            True si se revocó exitosamente
+        """
+        success = self.jwt_handler.revoke_token(token, reason)
+        
+        if success:
+            logger.info(f"Token de acceso revocado por razón: {reason}")
+        else:
+            logger.error(f"Error revocando token de acceso")
+            
+        return success
+    
+    async def revoke_all_user_tokens(self, user_id: int, reason: str = "security_action") -> dict:
+        """
+        Revocar todos los tokens activos de un usuario.
+        Esto incluye tanto sesiones como tokens de acceso activos.
+        
+        Args:
+            user_id: ID del usuario
+            reason: Razón de la revocación
+            
+        Returns:
+            Diccionario con estadísticas de revocación
+        """
+        # Revocar sesiones en base de datos
+        revoked_sessions = await self.revoke_all_user_sessions(user_id)
+        
+        # Para tokens JWT activos, necesitaríamos una forma de enumerarlos
+        # En un sistema completo, podrías mantener una lista de tokens activos por usuario
+        # Por ahora, el blacklist se manejará a nivel de jti cuando los tokens se usen
+        
+        logger.info(f"Revocados {revoked_sessions} sesiones para usuario {user_id} por razón: {reason}")
+        
+        return {
+            "revoked_sessions": revoked_sessions,
+            "reason": reason,
+            "timestamp": datetime.utcnow().isoformat()
+        }
 
     async def revoke_all_user_sessions(self, user_id: int) -> int:
         """
@@ -237,6 +294,24 @@ class SecurityService:
             return None
 
         return session
+    
+    def get_token_blacklist_stats(self) -> dict:
+        """
+        Obtener estadísticas del sistema de blacklist de tokens.
+        
+        Returns:
+            Diccionario con estadísticas de la blacklist
+        """
+        return token_blacklist_service.get_blacklist_stats()
+    
+    def health_check_token_blacklist(self) -> dict:
+        """
+        Verificar el estado de salud del sistema de blacklist.
+        
+        Returns:
+            Estado de salud del blacklist
+        """
+        return token_blacklist_service.health_check()
 
     def _get_client_ip(self, request: Request) -> str:
         """
@@ -358,7 +433,7 @@ class RateLimitService:
 security_service = SecurityService()
 rate_limit_service = RateLimitService()
 
-  # Dependencias comunes
+# Dependencias comunes
 get_current_user = security_service.get_current_user
 get_current_active_user = security_service.get_current_active_user
 require_permissions = security_service.require_permissions

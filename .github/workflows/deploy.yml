@@ -4,6 +4,12 @@ on:
   push:
     branches: [ main, master ]
     tags: [ 'v*.*.*' ]
+    paths:
+      - 'backend/**'
+      - 'infrastructure/**'
+      - 'docker-compose*.yml'
+      - 'scripts/deploy/**'
+      - '.github/workflows/deploy.yml'
   workflow_dispatch:
     inputs:
       environment:

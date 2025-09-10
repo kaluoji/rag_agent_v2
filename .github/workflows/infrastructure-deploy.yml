@@ -26,13 +26,16 @@ on:
         default: true
         type: boolean
   push:
-    paths:
-    - 'infrastructure/**'
-    - '.github/workflows/infrastructure-deploy.yml'
     branches:
     - master
     - main
+    paths:
+    - 'infrastructure/**'
+    - '.github/workflows/infrastructure-deploy.yml'
   pull_request:
+    branches:
+    - master
+    - main  
     paths:
     - 'infrastructure/**'
     - '.github/workflows/infrastructure-deploy.yml'

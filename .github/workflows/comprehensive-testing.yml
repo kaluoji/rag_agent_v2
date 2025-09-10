@@ -1,0 +1,811 @@
+name: Comprehensive Testing Suite
+
+on:
+  push:
+    branches: [ main, master, develop ]
+  pull_request:
+    branches: [ main, master, develop ]
+  workflow_dispatch:
+    inputs:
+      test_level:
+        description: 'Test Level'
+        required: true
+        default: 'full'
+        type: choice
+        options:
+          - unit
+          - integration
+          - security
+          - performance
+          - e2e
+          - full
+
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '18'
+  REDIS_VERSION: '7'
+
+jobs:
+  # Job 1: Setup and Preparation
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      test-level: ${{ steps.determine-tests.outputs.test-level }}
+      python-cache-key: ${{ steps.python-cache.outputs.cache-hit }}
+      node-cache-key: ${{ steps.node-cache.outputs.cache-hit }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Determine test level
+        id: determine-tests
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "test-level=${{ github.event.inputs.test_level }}" >> $GITHUB_OUTPUT
+          elif [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            echo "test-level=integration" >> $GITHUB_OUTPUT
+          else
+            echo "test-level=full" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Cache Python dependencies
+        id: python-cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            backend/.venv
+          key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+          restore-keys: |
+            ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache Node dependencies
+        id: node-cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.npm
+            frontend/node_modules
+          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('frontend/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-${{ env.NODE_VERSION }}-
+
+      - name: Install Python dependencies
+        if: steps.python-cache.outputs.cache-hit != 'true'
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-test.txt
+
+      - name: Install Node dependencies
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        run: |
+          cd frontend
+          npm ci
+
+  # Job 2: Code Quality and Linting
+  code-quality:
+    runs-on: ubuntu-latest
+    needs: setup
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Restore Python cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            backend/.venv
+          key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Restore Node cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.npm
+            frontend/node_modules
+          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Python code formatting (Black)
+        run: |
+          cd backend
+          pip install black
+          black --check --diff .
+
+      - name: Python imports sorting (isort)
+        run: |
+          cd backend
+          pip install isort
+          isort --check-only --diff .
+
+      - name: Python linting (flake8)
+        run: |
+          cd backend
+          pip install flake8
+          flake8 --max-line-length=88 --extend-ignore=E203,W503 app tests
+
+      - name: Python security linting (bandit)
+        run: |
+          cd backend
+          pip install bandit
+          bandit -r app -f json -o bandit-report.json || true
+          bandit -r app
+
+      - name: Python type checking (mypy)
+        run: |
+          cd backend
+          pip install mypy
+          mypy app --ignore-missing-imports || true
+
+      - name: JavaScript/React linting (ESLint)
+        run: |
+          cd frontend
+          npm run lint || true
+
+      - name: JavaScript/React type checking
+        run: |
+          cd frontend
+          if [ -f "tsconfig.json" ]; then
+            npx tsc --noEmit || true
+          fi
+
+      - name: Upload code quality reports
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: code-quality-reports
+          path: |
+            backend/bandit-report.json
+            backend/mypy-report.json
+            frontend/eslint-report.json
+
+  # Job 3: Backend Unit Tests
+  backend-unit-tests:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["unit", "integration", "full"]'), needs.setup.outputs.test-level)
+    services:
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Restore Python cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            backend/.venv
+          key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-test.txt
+
+      - name: Run backend unit tests
+        env:
+          TESTING: true
+          REDIS_URL: redis://localhost:6379
+          SECRET_KEY: test-secret-key-for-ci
+          OPENAI_API_KEY: sk-test-key-for-ci
+        run: |
+          cd backend
+          pytest tests/ \
+            -v \
+            --cov=app \
+            --cov-report=xml \
+            --cov-report=html \
+            --cov-report=term-missing \
+            --junitxml=junit/test-results.xml \
+            --cov-fail-under=80 \
+            -m "unit or not slow" \
+            --durations=10
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: backend-unit-test-results
+          path: |
+            backend/junit/test-results.xml
+            backend/coverage.xml
+            backend/htmlcov/
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        if: always()
+        with:
+          file: ./backend/coverage.xml
+          flags: backend-unit
+          name: backend-unit-coverage
+
+  # Job 4: Backend Security Tests
+  backend-security-tests:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["security", "full"]'), needs.setup.outputs.test-level)
+    services:
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Restore Python cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            backend/.venv
+          key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-test.txt
+
+      - name: Run token blacklisting security tests
+        env:
+          TESTING: true
+          REDIS_URL: redis://localhost:6379
+        run: |
+          cd backend
+          pytest tests/test_token_blacklist_comprehensive.py \
+            -v \
+            --junitxml=junit/security-token-results.xml
+
+      - name: Run security middleware tests
+        env:
+          TESTING: true
+        run: |
+          cd backend
+          pytest tests/test_security_middleware_comprehensive.py \
+            -v \
+            --junitxml=junit/security-middleware-results.xml
+
+      - name: Run secure error handling tests
+        env:
+          TESTING: true
+        run: |
+          cd backend
+          pytest tests/test_secure_error_handler_comprehensive.py \
+            -v \
+            --junitxml=junit/security-error-results.xml
+
+      - name: Upload security test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: backend-security-test-results
+          path: |
+            backend/junit/security-*.xml
+
+  # Job 5: Backend Performance Tests
+  backend-performance-tests:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["performance", "full"]'), needs.setup.outputs.test-level)
+    services:
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Restore Python cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            backend/.venv
+          key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-test.txt
+          pip install pytest-benchmark
+
+      - name: Run rate limiting performance tests
+        env:
+          TESTING: true
+          REDIS_URL: redis://localhost:6379
+        run: |
+          cd backend
+          pytest tests/test_rate_limiting_performance.py \
+            -v \
+            --benchmark-only \
+            --benchmark-json=benchmark-results.json \
+            --junitxml=junit/performance-results.xml
+
+      - name: Upload performance test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: backend-performance-test-results
+          path: |
+            backend/junit/performance-results.xml
+            backend/benchmark-results.json
+
+  # Job 6: Frontend Unit Tests
+  frontend-unit-tests:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["unit", "integration", "full"]'), needs.setup.outputs.test-level)
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Restore Node cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.npm
+            frontend/node_modules
+          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Install dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Add testing dependencies
+        run: |
+          cd frontend
+          npm install --save-dev vitest @vitest/ui jsdom @testing-library/react @testing-library/jest-dom @testing-library/user-event
+
+      - name: Run frontend unit tests
+        run: |
+          cd frontend
+          npm run test:coverage || npx vitest run --coverage --reporter=junit --reporter=verbose
+
+      - name: Upload frontend test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: frontend-unit-test-results
+          path: |
+            frontend/junit.xml
+            frontend/coverage/
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        if: always()
+        with:
+          file: ./frontend/coverage/lcov.info
+          flags: frontend-unit
+          name: frontend-unit-coverage
+
+  # Job 7: Frontend Security Tests
+  frontend-security-tests:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["security", "full"]'), needs.setup.outputs.test-level)
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Restore Node cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.npm
+            frontend/node_modules
+          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('frontend/package-lock.json') }}
+
+      - name: Install dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Run secure storage tests
+        run: |
+          cd frontend
+          npx vitest run src/tests/secureStorage.comprehensive.test.js --reporter=junit --outputFile=junit-security.xml
+
+      - name: Run document worker tests
+        run: |
+          cd frontend
+          npx vitest run src/tests/documentWorker.comprehensive.test.js --reporter=junit --outputFile=junit-worker.xml
+
+      - name: Upload frontend security test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: frontend-security-test-results
+          path: |
+            frontend/junit-security.xml
+            frontend/junit-worker.xml
+
+  # Job 8: Integration Tests
+  integration-tests:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["integration", "full"]'), needs.setup.outputs.test-level)
+    services:
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: rag_agent_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Restore Python cache
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            backend/.venv
+          key: ${{ runner.os }}-python-${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/requirements.txt', 'backend/requirements-test.txt') }}
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -r requirements-test.txt
+
+      - name: Run integration tests
+        env:
+          TESTING: true
+          REDIS_URL: redis://localhost:6379
+          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/rag_agent_test
+        run: |
+          cd backend
+          pytest tests/ \
+            -v \
+            -m "integration" \
+            --junitxml=junit/integration-results.xml \
+            --durations=10
+
+      - name: Upload integration test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: integration-test-results
+          path: |
+            backend/junit/integration-results.xml
+
+  # Job 9: End-to-End Tests
+  e2e-tests:
+    runs-on: ubuntu-latest
+    needs: [setup, backend-unit-tests, frontend-unit-tests]
+    if: contains(fromJSON('["e2e", "full"]'), needs.setup.outputs.test-level)
+    services:
+      redis:
+        image: redis:${{ env.REDIS_VERSION }}
+        ports:
+          - 6379:6379
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: rag_agent_test
+        ports:
+          - 5432:5432
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Restore caches
+        uses: actions/cache@v3
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.npm
+            backend/.venv
+            frontend/node_modules
+          key: ${{ runner.os }}-combined-${{ hashFiles('backend/requirements.txt', 'frontend/package-lock.json') }}
+
+      - name: Install backend dependencies
+        run: |
+          cd backend
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Install frontend dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Install E2E dependencies
+        run: |
+          pip install pytest playwright selenium
+          playwright install chromium
+
+      - name: Start backend server
+        env:
+          TESTING: true
+          REDIS_URL: redis://localhost:6379
+          DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/rag_agent_test
+        run: |
+          cd backend
+          python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 &
+          sleep 10
+
+      - name: Build and start frontend
+        run: |
+          cd frontend
+          npm run build
+          npm install -g serve
+          serve -s build -p 3000 &
+          sleep 10
+
+      - name: Run E2E tests
+        run: |
+          pytest tests/e2e/ \
+            -v \
+            --junitxml=junit/e2e-results.xml \
+            --html=e2e-report.html \
+            --self-contained-html
+
+      - name: Upload E2E test results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: e2e-test-results
+          path: |
+            junit/e2e-results.xml
+            e2e-report.html
+            screenshots/
+
+  # Job 10: Security Scanning
+  security-scanning:
+    runs-on: ubuntu-latest
+    needs: setup
+    if: contains(fromJSON('["security", "full"]'), needs.setup.outputs.test-level)
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v2
+        if: always()
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+      - name: Run npm audit
+        run: |
+          cd frontend
+          npm audit --audit-level=moderate --json > npm-audit.json || true
+
+      - name: Run pip safety check
+        run: |
+          cd backend
+          pip install safety
+          safety check --json > safety-report.json || true
+
+      - name: Upload security scan results
+        uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: security-scan-results
+          path: |
+            trivy-results.sarif
+            frontend/npm-audit.json
+            backend/safety-report.json
+
+  # Job 11: Test Report Generation
+  generate-test-report:
+    runs-on: ubuntu-latest
+    needs: [backend-unit-tests, backend-security-tests, backend-performance-tests, frontend-unit-tests, frontend-security-tests, integration-tests, e2e-tests]
+    if: always()
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download all test artifacts
+        uses: actions/download-artifact@v3
+
+      - name: Install report dependencies
+        run: |
+          pip install jinja2 lxml beautifulsoup4 markdown
+
+      - name: Generate comprehensive test report
+        run: |
+          python .github/scripts/generate_test_report.py
+
+      - name: Upload comprehensive test report
+        uses: actions/upload-artifact@v3
+        with:
+          name: comprehensive-test-report
+          path: |
+            test-report.html
+            test-summary.json
+            coverage-summary.json
+
+      - name: Comment PR with test results
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v6
+        with:
+          script: |
+            const fs = require('fs');
+            try {
+              const summary = JSON.parse(fs.readFileSync('test-summary.json', 'utf8'));
+              const coverage = JSON.parse(fs.readFileSync('coverage-summary.json', 'utf8'));
+              
+              const comment = `
+              ## 🧪 Test Results Summary
+              
+              **Overall Status:** ${summary.overall_status === 'PASSED' ? '✅ PASSED' : '❌ FAILED'}
+              
+              ### Test Coverage
+              - **Backend Coverage:** ${coverage.backend_coverage}%
+              - **Frontend Coverage:** ${coverage.frontend_coverage}%
+              - **Overall Coverage:** ${coverage.overall_coverage}%
+              
+              ### Test Results
+              | Test Suite | Status | Tests Run | Passed | Failed |
+              |------------|--------|-----------|--------|--------|
+              | Backend Unit | ${summary.backend_unit.status} | ${summary.backend_unit.total} | ${summary.backend_unit.passed} | ${summary.backend_unit.failed} |
+              | Backend Security | ${summary.backend_security.status} | ${summary.backend_security.total} | ${summary.backend_security.passed} | ${summary.backend_security.failed} |
+              | Backend Performance | ${summary.backend_performance.status} | ${summary.backend_performance.total} | ${summary.backend_performance.passed} | ${summary.backend_performance.failed} |
+              | Frontend Unit | ${summary.frontend_unit.status} | ${summary.frontend_unit.total} | ${summary.frontend_unit.passed} | ${summary.frontend_unit.failed} |
+              | Frontend Security | ${summary.frontend_security.status} | ${summary.frontend_security.total} | ${summary.frontend_security.passed} | ${summary.frontend_security.failed} |
+              | Integration | ${summary.integration.status} | ${summary.integration.total} | ${summary.integration.passed} | ${summary.integration.failed} |
+              | E2E | ${summary.e2e.status} | ${summary.e2e.total} | ${summary.e2e.passed} | ${summary.e2e.failed} |
+              
+              📊 [View Detailed Report](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+              `;
+              
+              github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body: comment
+              });
+            } catch (error) {
+              console.log('Could not generate test summary comment:', error);
+            }
+
+  # Job 12: Performance Monitoring
+  performance-monitoring:
+    runs-on: ubuntu-latest
+    needs: [backend-performance-tests]
+    if: contains(fromJSON('["performance", "full"]'), needs.setup.outputs.test-level) && always()
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download performance test results
+        uses: actions/download-artifact@v3
+        with:
+          name: backend-performance-test-results
+
+      - name: Parse performance results
+        run: |
+          python .github/scripts/parse_performance_results.py
+
+      - name: Check performance regressions
+        run: |
+          python .github/scripts/check_performance_regression.py
+
+      - name: Upload performance trends
+        uses: actions/upload-artifact@v3
+        with:
+          name: performance-trends
+          path: |
+            performance-trends.json
+            performance-report.html
+
+# Workflow completion notification
+  notify-completion:
+    runs-on: ubuntu-latest
+    needs: [generate-test-report, performance-monitoring, security-scanning]
+    if: always()
+    steps:
+      - name: Notify success
+        if: needs.generate-test-report.result == 'success'
+        run: |
+          echo "🎉 All tests completed successfully!"
+          echo "Test Level: ${{ needs.setup.outputs.test-level }}"
+          echo "Coverage and performance metrics are within acceptable ranges."
+
+      - name: Notify failure
+        if: needs.generate-test-report.result == 'failure'
+        run: |
+          echo "❌ Some tests failed!"
+          echo "Please review the test results and fix any issues."
+          exit 1

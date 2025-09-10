@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { 
   Box, 
   Button, 
@@ -11,12 +11,17 @@ import {
   List,
   ListItem,
   ListItemText,
-  ListItemSecondaryAction
+  ListItemSecondaryAction,
+  Tooltip,
+  CircularProgress
 } from '@mui/material';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import DeleteIcon from '@mui/icons-material/Delete';
 import DescriptionIcon from '@mui/icons-material/Description';
+import SpeedIcon from '@mui/icons-material/Speed';
+import WorkerIcon from '@mui/icons-material/Memory';
 import { styled } from '@mui/material/styles';
+import { useDocumentWorker } from '../hooks/useDocumentWorker';
 
 // Componente estilizado para el área de drag and drop
 const UploadArea = styled(Paper)(({ theme, isDragActive }) => ({
@@ -38,25 +43,34 @@ const DocumentUploader = ({ onFilesChange, maxFiles = 5, allowedTypes = ['.pdf',
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState(null);
+  const [processingFiles, setProcessingFiles] = useState(new Map()); // Track individual file processing
+  
+  // Use the document worker hook
+  const {
+    processDocument,
+    processDocuments,
+    validateFile,
+    isFileSupported,
+    isWorkerReady,
+    hasActiveTasks,
+    canProcessFiles,
+    getMetrics
+  } = useDocumentWorker();
 
-  // Función para validar archivos
-  const validateFile = (file) => {
-    const maxSize = 10 * 1024 * 1024; // 10MB
-    
-    if (file.size > maxSize) {
-      return 'El archivo es demasiado grande. Máximo 10MB.';
+  // Show worker status in development
+  useEffect(() => {
+    if (process.env.NODE_ENV === 'development') {
+      console.log('Document Worker Status:', getMetrics());
     }
-    
-    const extension = '.' + file.name.split('.').pop().toLowerCase();
-    if (!allowedTypes.includes(extension)) {
-      return `Tipo de archivo no permitido. Tipos válidos: ${allowedTypes.join(', ')}`;
-    }
-    
-    return null;
-  };
+  }, [isWorkerReady, hasActiveTasks]);
 
-  // Función para procesar archivos seleccionados
+  // Enhanced file processing with web worker
   const processFiles = useCallback(async (fileList) => {
+    if (!isWorkerReady || !canProcessFiles) {
+      setError('Document processor is not ready. Please wait and try again.');
+      return;
+    }
+
     const files = Array.from(fileList);
     
     if (uploadedFiles.length + files.length > maxFiles) {
@@ -68,45 +82,125 @@ const DocumentUploader = ({ onFilesChange, maxFiles = 5, allowedTypes = ['.pdf',
     setIsUploading(true);
     setUploadProgress(0);
 
-    const validFiles = [];
-    
-    for (const file of files) {
-      const validationError = validateFile(file);
-      if (validationError) {
-        setError(validationError);
-        setIsUploading(false);
-        return;
-      }
+    try {
+      const results = [];
+      const totalFiles = files.length;
       
-      // Simular progreso de carga
-      setUploadProgress((prev) => prev + (100 / files.length));
-      
-      // Crear objeto de archivo con metadatos
-      const fileObject = {
-        id: Date.now() + Math.random(),
-        file: file,
-        name: file.name,
-        size: file.size,
-        type: file.type,
-        uploadedAt: new Date()
-      };
-      
-      validFiles.push(fileObject);
-    }
+      // Process files one by one to avoid overwhelming the worker
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const fileId = `${Date.now()}_${i}_${Math.random()}`;
+        
+        // Validate file using worker validation
+        const validation = validateFile(file);
+        if (!validation.valid) {
+          setError(validation.error);
+          setIsUploading(false);
+          return;
+        }
 
-    // Simular tiempo de procesamiento
-    await new Promise(resolve => setTimeout(resolve, 500));
-    
-    const newFiles = [...uploadedFiles, ...validFiles];
-    setUploadedFiles(newFiles);
-    setIsUploading(false);
-    setUploadProgress(0);
-    
-    // Notificar al componente padre sobre los cambios
-    if (onFilesChange) {
-      onFilesChange(newFiles);
+        // Track file processing state
+        setProcessingFiles(prev => new Map(prev.set(fileId, {
+          file: file,
+          status: 'processing',
+          progress: 0
+        })));
+
+        try {
+          const processedResult = await processDocument(file, {
+            onProgress: (progress) => {
+              setProcessingFiles(prev => new Map(prev.set(fileId, {
+                ...prev.get(fileId),
+                progress: progress.percentage,
+                message: progress.message
+              })));
+              
+              // Update overall progress
+              const baseProgress = (i / totalFiles) * 100;
+              const fileProgress = (progress.percentage / totalFiles);
+              setUploadProgress(baseProgress + fileProgress);
+            }
+          });
+
+          // Create enhanced file object with processed data
+          const fileObject = {
+            id: fileId,
+            file: file,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            uploadedAt: new Date(),
+            
+            // Enhanced data from worker processing
+            processed: true,
+            processingTime: processedResult.metadata?.processingTime || 0,
+            processedData: processedResult.result,
+            metadata: processedResult.metadata,
+            
+            // Worker metrics
+            workerProcessed: true,
+            requiresServerProcessing: processedResult.result?.requiresServerProcessing || false
+          };
+
+          results.push(fileObject);
+          
+          // Update processing state
+          setProcessingFiles(prev => new Map(prev.set(fileId, {
+            ...prev.get(fileId),
+            status: 'completed',
+            progress: 100
+          })));
+
+        } catch (processingError) {
+          console.error(`Error processing file ${file.name}:`, processingError);
+          
+          // Create file object even if processing failed (fallback)
+          const fileObject = {
+            id: fileId,
+            file: file,
+            name: file.name,
+            size: file.size,
+            type: file.type,
+            uploadedAt: new Date(),
+            processed: false,
+            processingError: processingError.message,
+            workerProcessed: false
+          };
+
+          results.push(fileObject);
+          
+          // Update processing state
+          setProcessingFiles(prev => new Map(prev.set(fileId, {
+            ...prev.get(fileId),
+            status: 'error',
+            error: processingError.message
+          })));
+        }
+      }
+
+      // Add processed files to uploaded files
+      const newFiles = [...uploadedFiles, ...results];
+      setUploadedFiles(newFiles);
+      setUploadProgress(100);
+      
+      // Clear processing states after a delay
+      setTimeout(() => {
+        setProcessingFiles(new Map());
+      }, 2000);
+      
+      // Notificar al componente padre sobre los cambios
+      if (onFilesChange) {
+        onFilesChange(newFiles);
+      }
+
+    } catch (error) {
+      console.error('File processing error:', error);
+      setError(`Error processing files: ${error.message}`);
+    } finally {
+      setIsUploading(false);
+      setTimeout(() => setUploadProgress(0), 1000);
     }
-  }, [uploadedFiles, maxFiles, allowedTypes, onFilesChange]);
+  }, [uploadedFiles, maxFiles, isWorkerReady, canProcessFiles, onFilesChange, processDocument, validateFile]);
 
   // Manejadores de drag and drop
   const handleDragEnter = useCallback((e) => {
@@ -196,6 +290,33 @@ const DocumentUploader = ({ onFilesChange, maxFiles = 5, allowedTypes = ['.pdf',
           Tipos permitidos: {allowedTypes.join(', ')} | Máximo {maxFiles} archivos | Tamaño máximo: 10MB
         </Typography>
         
+        {/* Worker Status Indicator */}
+        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', mt: 1, gap: 2 }}>
+          <Tooltip title={isWorkerReady ? 'Web Worker ready - processing in background thread' : 'Web Worker initializing...'}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+              {isWorkerReady ? (
+                <WorkerIcon sx={{ color: 'success.main', fontSize: 16 }} />
+              ) : (
+                <CircularProgress size={16} />
+              )}
+              <Typography variant="caption" color={isWorkerReady ? 'success.main' : 'text.secondary'}>
+                {isWorkerReady ? 'Fast Processing Ready' : 'Initializing...'}
+              </Typography>
+            </Box>
+          </Tooltip>
+          
+          {hasActiveTasks && (
+            <Tooltip title="Processing documents in background">
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <SpeedIcon sx={{ color: 'info.main', fontSize: 16 }} />
+                <Typography variant="caption" color="info.main">
+                  Processing...
+                </Typography>
+              </Box>
+            </Tooltip>
+          )}
+        </Box>
+        
         <Button
           variant="contained"
           startIcon={<CloudUploadIcon />}
@@ -236,7 +357,25 @@ const DocumentUploader = ({ onFilesChange, maxFiles = 5, allowedTypes = ['.pdf',
                 <DescriptionIcon sx={{ mr: 2, color: 'primary.main' }} />
                 <ListItemText
                   primary={fileObj.name}
-                  secondary={`${formatFileSize(fileObj.size)} • Cargado: ${fileObj.uploadedAt.toLocaleTimeString()}`}
+                  secondary={
+                    <Box>
+                      <Typography variant="caption" display="block">
+                        {`${formatFileSize(fileObj.size)} • ${fileObj.uploadedAt.toLocaleTimeString()}`}
+                      </Typography>
+                      {fileObj.workerProcessed && (
+                        <Typography variant="caption" color="success.main" display="block">
+                          ⚡ Processed in {fileObj.processingTime?.toFixed(0)}ms
+                          {fileObj.processedData?.wordCount && ` • ${fileObj.processedData.wordCount} words`}
+                          {fileObj.requiresServerProcessing && ' • Server processing needed'}
+                        </Typography>
+                      )}
+                      {fileObj.processingError && (
+                        <Typography variant="caption" color="error.main" display="block">
+                          ❌ Processing failed: {fileObj.processingError}
+                        </Typography>
+                      )}
+                    </Box>
+                  }
                 />
                 <ListItemSecondaryAction>
                   <Chip 

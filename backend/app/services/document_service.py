@@ -1,5 +1,5 @@
 # app/services/document_service.py
-from fastapi import UploadFile, HTTPException
+from fastapi import UploadFile, HTTPException, Request
 from typing import List, Dict, Any, Optional
 import uuid
 import asyncio
@@ -11,6 +11,8 @@ from pathlib import Path
 
 from app.core.config import settings
 from app.models.schemas import DocumentMetadata
+# REFACTORING: Use centralized error handling
+from app.core.secure_error_handler import secure_error_handler, secure_log_error, sanitize_for_logging
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +44,14 @@ class DocumentService:
         self, 
         files: List[UploadFile],
         user_id: Optional[str] = None,
-        processing_options: Optional[Dict[str, Any]] = None
+        processing_options: Optional[Dict[str, Any]] = None,
+        request: Optional[Request] = None
     ) -> List[DocumentMetadata]:
         """
         Sube y procesa documentos, devolviendo metadatos para uso posterior.
         Esto separa la subida del análisis, siguiendo mejores prácticas comerciales.
+        
+        REFACTORING: Added centralized error handling and secure logging
         """
         processed_documents = []
         
@@ -54,6 +59,18 @@ class DocumentService:
             try:
                 # Generar ID único para el documento
                 document_id = str(uuid.uuid4())
+                
+                # REFACTORING: Secure logging for file processing
+                sanitized_filename = sanitize_for_logging(file.filename)
+                secure_log_error(
+                    "Processing document", 
+                    {
+                        "document_id": document_id,
+                        "filename": sanitized_filename,
+                        "file_size": file.size,
+                        "content_type": file.content_type
+                    }
+                )
                 
                 # Validaciones de seguridad (usa las mismas del código anterior)
                 await self._validate_file_security(file)
@@ -65,14 +82,43 @@ class DocumentService:
                 
                 processed_documents.append(document_metadata)
                 
+            except HTTPException:
+                # Re-raise HTTP exceptions as-is (they're already handled properly)
+                raise
             except Exception as e:
-                logger.error(f"Error procesando documento {file.filename}: {e}")
-                # En un entorno comercial, podrías querer continuar con otros archivos
-                # o fallar completamente dependiendo de tus requisitos de negocio
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Error procesando {file.filename}: {str(e)}"
-                )
+                # REFACTORING: Use centralized error handling instead of basic logging
+                if request:
+                    request_id = secure_error_handler.log_error_securely(
+                        e, 
+                        request, 
+                        context={
+                            "filename": sanitize_for_logging(file.filename),
+                            "operation": "document_upload_and_process",
+                            "document_count": len(files)
+                        }
+                    )
+                    
+                    error_response, status_code = secure_error_handler.create_error_response(
+                        e, 
+                        request_id=request_id,
+                        status_code=400,
+                        custom_message=f"Error procesando documento: {sanitize_for_logging(file.filename)}"
+                    )
+                    
+                    raise HTTPException(
+                        status_code=status_code,
+                        detail=error_response["message"]
+                    )
+                else:
+                    # Fallback for cases without request context
+                    secure_log_error(
+                        f"Error procesando documento {sanitize_for_logging(file.filename)}", 
+                        {"error": str(e), "operation": "document_upload_and_process"}
+                    )
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Error procesando documento: {sanitize_for_logging(file.filename)}"
+                    )
         
         return processed_documents
     
@@ -118,7 +164,10 @@ class DocumentService:
         return metadata
     
     async def get_document_by_id(self, document_id: str) -> Optional[DocumentMetadata]:
-        """Recupera metadatos de un documento por su ID."""
+        """
+        Recupera metadatos de un documento por su ID.
+        REFACTORING: Added secure error handling and logging
+        """
         metadata_path = os.path.join(self.metadata_storage, f"{document_id}.json")
         
         if not os.path.exists(metadata_path):
@@ -131,14 +180,26 @@ class DocumentService:
             # Verificar si el documento ha expirado
             expires_at = datetime.fromisoformat(data["expires_at"])
             if datetime.now() > expires_at:
-                # Limpiar documento expirado
+                # REFACTORING: Secure logging for cleanup
+                secure_log_error(
+                    "Document expired, cleaning up", 
+                    {"document_id": sanitize_for_logging(document_id), "expires_at": expires_at.isoformat()}
+                )
                 await self._cleanup_expired_document(document_id)
                 return None
             
             return DocumentMetadata(**data)
             
         except Exception as e:
-            logger.error(f"Error cargando metadatos del documento {document_id}: {e}")
+            # REFACTORING: Use secure error logging instead of basic logger
+            secure_log_error(
+                f"Error cargando metadatos del documento", 
+                {
+                    "document_id": sanitize_for_logging(document_id), 
+                    "error": str(e),
+                    "operation": "get_document_by_id"
+                }
+            )
             return None
     
     async def _save_document_metadata(self, metadata: DocumentMetadata):
@@ -206,6 +267,7 @@ class DocumentService:
     async def _extract_text_from_file(self, file: UploadFile) -> str:
         """
         Extraer texto de un archivo según su tipo.
+        REFACTORING: Added secure error handling and logging
         """
         try:
             content_type = file.content_type or 'text/plain'
@@ -224,20 +286,33 @@ class DocumentService:
                 return content.decode('utf-8', errors='ignore')
         
         except Exception as e:
-            logger.error(f"Error extrayendo texto de {file.filename}: {e}")
-            return f"Error: No se pudo extraer texto del archivo {file.filename}"
+            # REFACTORING: Use secure error logging
+            secure_log_error(
+                "Error extrayendo texto de archivo", 
+                {
+                    "filename": sanitize_for_logging(file.filename),
+                    "content_type": file.content_type,
+                    "error": str(e),
+                    "operation": "extract_text_from_file"
+                }
+            )
+            return f"Error: No se pudo extraer texto del archivo {sanitize_for_logging(file.filename)}"
     
     async def _extract_text_from_pdf(self, file: UploadFile) -> str:
         """
         Extraer texto de un archivo PDF usando PyPDF2.
+        REFACTORING: Added secure error handling and logging
         """
         try:
             # Intentar importar PyPDF2
             try:
                 from PyPDF2 import PdfReader
             except ImportError:
-                logger.warning("PyPDF2 no disponible, usando fallback")
-                return f"Contenido PDF de {file.filename} (sin procesador PDF disponible)"
+                secure_log_error(
+                    "PyPDF2 no disponible, usando fallback", 
+                    {"filename": sanitize_for_logging(file.filename), "operation": "pdf_extraction"}
+                )
+                return f"Contenido PDF de {sanitize_for_logging(file.filename)} (sin procesador PDF disponible)"
             
             content = await file.read()
             from io import BytesIO
@@ -249,23 +324,35 @@ class DocumentService:
             for page in reader.pages:
                 text += page.extract_text() + "\n"
             
-            return text.strip() or f"No se pudo extraer texto del PDF {file.filename}"
+            return text.strip() or f"No se pudo extraer texto del PDF {sanitize_for_logging(file.filename)}"
             
         except Exception as e:
-            logger.error(f"Error procesando PDF {file.filename}: {e}")
-            return f"Error procesando PDF: {str(e)}"
+            # REFACTORING: Use secure error logging
+            secure_log_error(
+                "Error procesando PDF", 
+                {
+                    "filename": sanitize_for_logging(file.filename),
+                    "error": str(e),
+                    "operation": "pdf_extraction"
+                }
+            )
+            return f"Error procesando PDF: {str(e)[:100]}..."  # Truncate error for security
     
     async def _extract_text_from_docx(self, file: UploadFile) -> str:
         """
         Extraer texto de un archivo DOCX usando python-docx.
+        REFACTORING: Added secure error handling and logging
         """
         try:
             # Intentar importar python-docx
             try:
                 from docx import Document
             except ImportError:
-                logger.warning("python-docx no disponible, usando fallback")
-                return f"Contenido DOCX de {file.filename} (sin procesador DOCX disponible)"
+                secure_log_error(
+                    "python-docx no disponible, usando fallback", 
+                    {"filename": sanitize_for_logging(file.filename), "operation": "docx_extraction"}
+                )
+                return f"Contenido DOCX de {sanitize_for_logging(file.filename)} (sin procesador DOCX disponible)"
             
             content = await file.read()
             from io import BytesIO
@@ -277,33 +364,64 @@ class DocumentService:
             for paragraph in doc.paragraphs:
                 text += paragraph.text + "\n"
             
-            return text.strip() or f"No se pudo extraer texto del DOCX {file.filename}"
+            return text.strip() or f"No se pudo extraer texto del DOCX {sanitize_for_logging(file.filename)}"
             
         except Exception as e:
-            logger.error(f"Error procesando DOCX {file.filename}: {e}")
-            return f"Error procesando DOCX: {str(e)}"
+            # REFACTORING: Use secure error logging
+            secure_log_error(
+                "Error procesando DOCX", 
+                {
+                    "filename": sanitize_for_logging(file.filename),
+                    "error": str(e),
+                    "operation": "docx_extraction"
+                }
+            )
+            return f"Error procesando DOCX: {str(e)[:100]}..."  # Truncate error for security
     
     async def _cleanup_expired_document(self, document_id: str):
         """
         Limpiar un documento expirado del sistema.
+        REFACTORING: Added secure error handling and logging
         """
         try:
             # Eliminar metadatos
             metadata_path = os.path.join(self.metadata_storage, f"{document_id}.json")
             if os.path.exists(metadata_path):
                 os.remove(metadata_path)
-                logger.info(f"Metadatos eliminados para documento {document_id}")
+                secure_log_error(
+                    "Metadatos eliminados para documento expirado", 
+                    {"document_id": sanitize_for_logging(document_id), "operation": "cleanup_expired"}
+                )
             
             # Buscar y eliminar archivos relacionados
+            files_cleaned = 0
             for filename in os.listdir(self.document_storage):
                 if filename.startswith(document_id):
                     file_path = os.path.join(self.document_storage, filename)
                     if os.path.isfile(file_path):
                         os.remove(file_path)
-                        logger.info(f"Archivo eliminado: {filename}")
+                        files_cleaned += 1
+            
+            if files_cleaned > 0:
+                secure_log_error(
+                    "Archivos eliminados para documento expirado", 
+                    {
+                        "document_id": sanitize_for_logging(document_id), 
+                        "files_cleaned": files_cleaned,
+                        "operation": "cleanup_expired"
+                    }
+                )
         
         except Exception as e:
-            logger.error(f"Error limpiando documento expirado {document_id}: {e}")
+            # REFACTORING: Use secure error logging
+            secure_log_error(
+                "Error limpiando documento expirado", 
+                {
+                    "document_id": sanitize_for_logging(document_id),
+                    "error": str(e),
+                    "operation": "cleanup_expired"
+                }
+            )
 
 
 # Función auxiliar para usar en tests avanzados
